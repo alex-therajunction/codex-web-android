@@ -563,13 +563,14 @@ class AppServerRepository(
         model: String,
         effort: String?,
         mode: String = "default",
+        targetThreadId: String? = null,
     ) {
         val message = text.trim()
         if (message.isEmpty()) return
         sendMutex.withLock {
             val current = _state.value
             val permissionProfile = current.selectedPermissionProfile
-            val threadId = current.selectedThreadId
+            val threadId = targetThreadId ?: current.selectedThreadId
                 ?: startThread(cwd, model, effort, permissionProfile, mode)
             val normalizedCwd = cwd.trim().ifBlank { _state.value.homeDirectory }
 

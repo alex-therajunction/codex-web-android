@@ -71,6 +71,7 @@ data class AppUiState(
     val composerText: String = "",
     val composerDraftKey: String = NEW_CHAT_COMPOSER_DRAFT_KEY,
     val composerDrafts: Map<String, String> = emptyMap(),
+    val queuedMessages: List<QueuedMessage> = emptyList(),
     val hiddenTurnIdsByThread: Map<String, Set<String>> = emptyMap(),
     val sending: Boolean = false,
     val openingThreadId: String? = null,
@@ -986,7 +987,13 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
             -> true
             else -> false
         }
-        if (snapshot.selectedActiveTurnId != null && (isGoalPrompt || !commandCanRunDuringTurn)) return
+        if (snapshot.selectedActiveTurnId != null) {
+            if (!isGoalPrompt && !text.startsWith("/")) {
+                queueComposerMessage(current, text, submittedDraft, originDraftKey)
+                return
+            }
+            if (isGoalPrompt || !commandCanRunDuringTurn) return
+        }
         val cwd = _state.value.cwdInput.ifBlank { snapshot.workspaceCwd }
         if (!isGoalPrompt && command == null && cwd.isBlank()) {
             _state.update { it.copy(error = "Working directory is required") }
@@ -1162,6 +1169,81 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
             } finally {
                 _state.update { it.copy(sending = false) }
             }
+        }
+    }
+
+    fun removeQueuedMessage(id: String) {
+        _state.update {
+            it.copy(queuedMessages = it.queuedMessages.filterNot { message -> message.id == id })
+        }
+    }
+
+    private fun queueComposerMessage(
+        current: AppUiState,
+        text: String,
+        submittedDraft: String,
+        originDraftKey: String,
+    ) {
+        val threadId = current.snapshot.selectedThreadId ?: return
+        val cwd = current.cwdInput.ifBlank { current.snapshot.workspaceCwd }
+        val queued = QueuedMessage(
+            id = UUID.randomUUID().toString(),
+            threadId = threadId,
+            text = text,
+            cwd = cwd,
+            modelId = current.snapshot.selectedModelId,
+            reasoningEffort = current.snapshot.selectedReasoningEffort,
+            mode = if (current.planMode) "plan" else "default",
+        )
+        _state.update {
+            it.copy(
+                queuedMessages = it.queuedMessages + queued,
+                error = null,
+            ).afterComposerSend(originDraftKey, submittedDraft)
+        }
+    }
+
+    private fun drainQueuedMessages(repo: AppServerRepository) {
+        if (repository !== repo) return
+        while (true) {
+            val current = _state.value
+            val next = current.nextRunnableQueuedMessage() ?: return
+            val claimed = current.copy(
+                queuedMessages = current.queuedMessages.filterNot { it.id == next.id },
+                sending = true,
+                error = null,
+            )
+            if (!_state.compareAndSet(current, claimed)) continue
+
+            viewModelScope.launch {
+                try {
+                    repo.sendMessage(
+                        text = next.text,
+                        cwd = next.cwd,
+                        model = next.modelId,
+                        effort = next.reasoningEffort,
+                        mode = next.mode,
+                        targetThreadId = next.threadId,
+                    )
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    _state.update {
+                        val queuedMessages = if (it.queuedMessages.any { message -> message.id == next.id }) {
+                            it.queuedMessages
+                        } else {
+                            listOf(next) + it.queuedMessages
+                        }
+                        it.copy(
+                            queuedMessages = queuedMessages,
+                            error = error.message ?: "Could not send queued message",
+                        )
+                    }
+                } finally {
+                    _state.update { it.copy(sending = false) }
+                }
+            }
+            return
         }
     }
 
@@ -1508,6 +1590,7 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
                             wasConnected = false
                             startReconnect(repo)
                         }
+                        drainQueuedMessages(repo)
                     }
                 }
                 repo.connect(session)
@@ -1634,6 +1717,7 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
                 phase = AppPhase.SIGNED_OUT,
                 urlInput = url.trim(),
                 error = message,
+                queuedMessages = emptyList(),
             )
         }
     }

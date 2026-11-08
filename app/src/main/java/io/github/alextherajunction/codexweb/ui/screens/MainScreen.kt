@@ -93,6 +93,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.alextherajunction.codexweb.AppUiState
+import io.github.alextherajunction.codexweb.QueuedMessage
 import io.github.alextherajunction.codexweb.slashCommandSuggestions
 import io.github.alextherajunction.codexweb.protocol.AppServerSnapshot
 import io.github.alextherajunction.codexweb.protocol.ApprovalDecision
@@ -143,6 +144,7 @@ fun MainScreen(
     onPermissionSelected: (PermissionProfile, Boolean) -> Unit,
     onComposerChange: (String) -> Unit,
     onSend: () -> Unit,
+    onRemoveQueuedMessage: (String) -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenScreenShare: () -> Unit,
     onInterrupt: () -> Unit,
@@ -476,12 +478,16 @@ fun MainScreen(
                     value = state.composerText,
                     sending = state.sending,
                     activeTurnId = activeTurnId,
+                    queuedMessages = state.queuedMessages.filter {
+                        it.threadId == snapshot.selectedThreadId
+                    },
                     goalPromptMode = state.goalPromptMode,
                     planMode = state.planMode,
                     onValueChange = onComposerChange,
                     onGoalPromptCancel = onDismissGoalPrompt,
                     onPlanModeChange = onPlanModeChange,
                     onSend = onSend,
+                    onRemoveQueuedMessage = onRemoveQueuedMessage,
                     onInterrupt = onInterrupt,
                 )
             }
@@ -1257,12 +1263,14 @@ private fun Composer(
     value: String,
     sending: Boolean,
     activeTurnId: String?,
+    queuedMessages: List<QueuedMessage>,
     goalPromptMode: Boolean,
     planMode: Boolean,
     onValueChange: (String) -> Unit,
     onGoalPromptCancel: () -> Unit,
     onPlanModeChange: (Boolean) -> Unit,
     onSend: () -> Unit,
+    onRemoveQueuedMessage: (String) -> Unit,
     onInterrupt: () -> Unit,
 ) {
     val commandSuggestions = remember(value, goalPromptMode) {
@@ -1276,6 +1284,45 @@ private fun Composer(
             .navigationBarsPadding(),
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            queuedMessages.forEach { message ->
+                Surface(
+                    color = CodexSurfaceHigh,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Queued",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = CodexLime,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            message.text,
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = CodexMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        IconButton(
+                            onClick = { onRemoveQueuedMessage(message.id) },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Cancel queued message",
+                                tint = CodexMuted,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
             if (goalPromptMode) {
                 AssistChip(
                     onClick = onGoalPromptCancel,
@@ -1401,15 +1448,30 @@ private fun Composer(
                 Spacer(Modifier.width(8.dp))
                 when {
                     activeTurnId != null -> {
-                        FilledIconButton(
-                            onClick = onInterrupt,
-                            modifier = Modifier.size(48.dp),
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = CodexDanger.copy(alpha = 0.16f),
-                                contentColor = CodexDanger,
-                            ),
-                        ) {
-                            Icon(Icons.Rounded.Stop, contentDescription = "Stop turn")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            FilledIconButton(
+                                onClick = onInterrupt,
+                                modifier = Modifier.size(48.dp),
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = CodexDanger.copy(alpha = 0.16f),
+                                    contentColor = CodexDanger,
+                                ),
+                            ) {
+                                Icon(Icons.Rounded.Stop, contentDescription = "Stop turn")
+                            }
+                            if (value.isNotBlank()) {
+                                Spacer(Modifier.width(8.dp))
+                                FilledIconButton(
+                                    onClick = onSend,
+                                    modifier = Modifier.size(48.dp),
+                                    colors = IconButtonDefaults.filledIconButtonColors(
+                                        containerColor = CodexLime,
+                                        contentColor = Color(0xFF12150F),
+                                    ),
+                                ) {
+                                    Icon(Icons.Rounded.Send, contentDescription = "Queue message")
+                                }
+                            }
                         }
                     }
                     sending -> {
