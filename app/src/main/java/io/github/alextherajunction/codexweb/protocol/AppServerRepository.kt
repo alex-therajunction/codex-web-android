@@ -326,12 +326,23 @@ class AppServerRepository(
         }
     }
 
-    suspend fun readDirectories(path: String): List<ServerDirectory> {
+    suspend fun readDirectory(path: String): ServerDirectoryListing {
         val normalizedPath = normalizeProjectPath(path).ifBlank { "/" }
         val response = rpc.request("fs/readDirectory", buildJsonObject {
             put("path", normalizedPath)
         })
-        return parseServerDirectories(normalizedPath, response)
+        return parseServerDirectoryListing(normalizedPath, response)
+    }
+
+    suspend fun readDirectories(path: String): List<ServerDirectory> =
+        readDirectory(path).directories
+
+    suspend fun createDirectory(path: String, recursive: Boolean = true) {
+        val normalizedPath = normalizeProjectPath(path)
+        require(normalizedPath.isNotBlank() && isAbsoluteServerPath(normalizedPath)) {
+            "Server directory path must be absolute"
+        }
+        rpc.request("fs/createDirectory", buildCreateDirectoryParams(normalizedPath, recursive))
     }
 
     suspend fun openThread(threadId: String) {

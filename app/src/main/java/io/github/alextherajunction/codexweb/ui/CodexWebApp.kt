@@ -82,6 +82,7 @@ fun CodexWebApp(viewModel: CodexWebViewModel) {
                 onNewChatInProject = viewModel::newChatInProject,
                 onProjectSelected = viewModel::selectProject,
                 onBrowseProject = viewModel::browseProjectDirectory,
+                onCreateProjectFolder = viewModel::createProjectFolder,
                 onRefreshThreads = viewModel::refreshThreads,
                 onLoadEarlierTurns = viewModel::loadEarlierTurns,
                 onModelSelected = viewModel::updateModel,

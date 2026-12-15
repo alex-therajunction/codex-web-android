@@ -137,6 +137,7 @@ fun MainScreen(
     onNewChatInProject: (String) -> Unit,
     onProjectSelected: (String) -> Unit,
     onBrowseProject: (String) -> Unit,
+    onCreateProjectFolder: suspend (String, Boolean) -> Result<Unit>,
     onRefreshThreads: () -> Unit,
     onLoadEarlierTurns: () -> Unit,
     onModelSelected: (String) -> Unit,
@@ -510,6 +511,7 @@ fun MainScreen(
             browserLoading = state.projectBrowserLoading,
             browserError = state.projectBrowserError,
             onBrowse = onBrowseProject,
+            onCreateFolder = onCreateProjectFolder,
             onSelect = {
                 onProjectSelected(it)
                 showProjectPicker = false

@@ -2,6 +2,7 @@ package io.github.alextherajunction.codexweb.protocol
 
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -64,8 +65,39 @@ class ProjectsTest {
     }
 
     @Test
+    fun `typed server paths resolve against the current folder`() {
+        assertEquals("/home/test/other", resolveServerPathInput("other", "/home/test"))
+        assertEquals("/home/test/reports/2026", resolveServerPathInput("reports/2026", "/home/test"))
+        assertEquals("/home/test", resolveServerPathInput(".", "/home/test"))
+        assertEquals("/home", resolveServerPathInput("..", "/home/test"))
+        assertEquals("/", resolveServerPathInput("..", "/home"))
+        assertEquals("/tmp/new-project", resolveServerPathInput("/tmp/new-project/", "/home/test"))
+        assertEquals("C:/work/new", resolveServerPathInput("C:/work/new/", "/home/test"))
+        assertNull(resolveServerPathInput(" ", "/home/test"))
+        assertNull(resolveServerPathInput("child", " "))
+    }
+
+    @Test
+    fun `new folder names reject empty reserved and separator values`() {
+        assertNull(validateNewServerDirectoryName("new-project"))
+        assertEquals(ServerDirectoryNameError.EMPTY, validateNewServerDirectoryName("  "))
+        assertEquals(ServerDirectoryNameError.RESERVED, validateNewServerDirectoryName("."))
+        assertEquals(ServerDirectoryNameError.RESERVED, validateNewServerDirectoryName(".."))
+        assertEquals(ServerDirectoryNameError.SEPARATOR, validateNewServerDirectoryName("nested/name"))
+        assertEquals(ServerDirectoryNameError.SEPARATOR, validateNewServerDirectoryName("nested\\name"))
+    }
+
+    @Test
+    fun `create directory params include the path and recursive flag`() {
+        val params = buildCreateDirectoryParams("/home/test/new-project", recursive = false)
+
+        assertEquals("\"/home/test/new-project\"", params["path"].toString())
+        assertEquals("false", params["recursive"].toString())
+    }
+
+    @Test
     fun `fs readDirectory response keeps only directories and joins their paths`() {
-        val directories = parseServerDirectories(
+        val listing = parseServerDirectoryListing(
             parentPath = "/home/test",
             response = json.parseToJsonElement(
                 """
@@ -78,8 +110,23 @@ class ProjectsTest {
             ),
         )
 
-        assertEquals(listOf("other", "work"), directories.map { it.name })
-        assertEquals(listOf("/home/test/other", "/home/test/work"), directories.map { it.path })
+        assertEquals(listOf("other", "work"), listing.directories.map { it.name })
+        assertEquals(listOf("/home/test/other", "/home/test/work"), listing.directories.map { it.path })
+        assertEquals(listOf("work", "README.md", "other"), listing.entryNames)
+        assertEquals(listing.directories, parseServerDirectories("/home/test", json.parseToJsonElement("""
+            {"entries":[
+              {"fileName":"work","isDirectory":true,"isFile":false},
+              {"fileName":"README.md","isDirectory":false,"isFile":true},
+              {"fileName":"other","isDirectory":true,"isFile":false}
+            ]}
+        """)))
+    }
+
+    @Test
+    fun `directory name lookup matches platform case sensitivity`() {
+        assertTrue(directoryContainsName("""C:\work""", listOf("Codex"), "codex"))
+        assertFalse(directoryContainsName("/work", listOf("codex"), "Codex"))
+        assertTrue(directoryContainsName("/work", listOf("codex"), "codex"))
     }
 
     private fun thread(id: String, cwd: String, updatedAt: Long): ThreadInfo = ThreadInfo(

@@ -31,7 +31,11 @@ import io.github.alextherajunction.codexweb.protocol.RpcException
 import io.github.alextherajunction.codexweb.protocol.ServerDirectory
 import io.github.alextherajunction.codexweb.protocol.TerminalProcessEvent
 import io.github.alextherajunction.codexweb.protocol.TerminalSize
+import io.github.alextherajunction.codexweb.protocol.directoryContainsName
+import io.github.alextherajunction.codexweb.protocol.isAbsoluteServerPath
 import io.github.alextherajunction.codexweb.protocol.normalizeProjectPath
+import io.github.alextherajunction.codexweb.protocol.projectDisplayName
+import io.github.alextherajunction.codexweb.protocol.serverParentPath
 import io.github.alextherajunction.codexweb.push.PushDistributor
 import io.github.alextherajunction.codexweb.push.PushDistributors
 import io.github.alextherajunction.codexweb.push.PushNotifier
@@ -227,6 +231,7 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
     private var repositoryCollector: Job? = null
     private var reconnectJob: Job? = null
     private var screenShareJob: Job? = null
+    private var projectBrowseJob: Job? = null
     private var deploymentSession: DeploymentSession? = null
     private var connecting = false
     private var checkingLoginCookie = false
@@ -924,7 +929,8 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
                 projectBrowserError = null,
             )
         }
-        viewModelScope.launch {
+        projectBrowseJob?.cancel()
+        projectBrowseJob = viewModelScope.launch {
             try {
                 val directories = repo.readDirectories(normalized)
                 _state.update {
@@ -944,6 +950,36 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
             }
+        }
+    }
+
+    suspend fun createProjectFolder(path: String, recursive: Boolean): Result<Unit> {
+        val repo = repository ?: return Result.failure(
+            IllegalStateException("Connect to Codex Web before creating a folder"),
+        )
+        val normalized = normalizeProjectPath(path)
+        if (normalized.isBlank() || !isAbsoluteServerPath(normalized)) {
+            return Result.failure(IllegalArgumentException("Enter an absolute server path"))
+        }
+        return try {
+            if (!recursive) {
+                val parent = serverParentPath(normalized)
+                val name = projectDisplayName(normalized)
+                if (parent != null && name.isNotBlank()) {
+                    val listing = repo.readDirectory(parent)
+                    if (directoryContainsName(parent, listing.entryNames, name)) {
+                        return Result.failure(
+                            IllegalStateException("A file or folder with this name already exists"),
+                        )
+                    }
+                }
+            }
+            repo.createDirectory(normalized, recursive)
+            Result.success(Unit)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Result.failure(error)
         }
     }
 
