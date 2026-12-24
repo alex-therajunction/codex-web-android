@@ -15,14 +15,14 @@ The app does not embed the main Codex Web application UI. It uses a WebView for 
 - Folder-based projects derived from thread `cwd`: the drawer groups conversations by server project, with an empty current project shown until its first conversation exists.
 - Project-aware new chat: choose a recent project or browse the server directory tree through `fs/readDirectory`; the selected path is persisted and sent as `cwd` to `thread/start` and `turn/start`.
 - Standalone interactive PTY terminal from **More → Terminal**, backed by the same `process/spawn` session as the Codex Web sidebar terminal, with streamed ANSI output, live PTY resize, soft-keyboard input, restart, and close cleanup.
-- Full-screen host desktop sharing from **More → Screen share**, using the deployment's `/workspace/screen` noVNC client with pointer control, on-screen and hardware-keyboard input, local pinch-to-zoom and panning, live resolution reporting, exclusive-session detection, explicit takeover, reconnect, and close cleanup.
+- Full-screen host desktop sharing from **More → Screen share**, using the deployment's `/workspace/screen` noVNC client with pointer control, on-screen and hardware-keyboard input that overlays the desktop without resizing it, two-way Android clipboard sharing, local pinch-to-zoom and panning, live resolution reporting, exclusive-session detection, explicit takeover, reconnect, and close cleanup.
 - Streaming assistant text from `item/agentMessage/delta`.
 - Failed Turn errors render immediately after that Turn rather than at the end of the conversation.
 - Native command, file-change, reasoning, plan, tool, and unknown-item rendering.
 - Colorized per-Turn unified diffs from `turn/diff/updated` and `item/fileChange/patchUpdated`, with file and line-change counts.
 - Model picker from the server's `model/list` catalog and `config/read` model/provider settings. If `config/read` fails, the app retries, then uses thread model metadata; it never falls back to an unverified OpenAI-only catalog.
 - Interrupt active turns through `turn/interrupt`.
-- Queue plain-text follow-up messages while a Turn is running; queued messages are sent in order when that thread becomes idle and can be cancelled from the composer.
+- Queue plain-text follow-up messages while a Turn is running through app-server's persisted `thread/queue/*` contract; queued messages survive process restarts and sync with Codex Web, and app-server drains them in order when the thread becomes idle.
 - Permission selector matching Codex Web: Ask for Approval, Auto Approval, Full Access, and the server-configured custom profile. Full Access requires confirmation and sends the app-server's `never`/`danger-full-access` settings.
 - Command, file-change, and permission approval cards using the exact app-server response schemas.
 - User-input question responses and MCP request cancellation.
@@ -50,6 +50,8 @@ codex app-server
 
 Android WebView -> deployment /login -> HttpOnly codex_web_session cookie
 ```
+
+Active-turn follow-up messages use app-server's persisted thread queue rather than an Android-only list. Android hydrates `thread/queue/list` after `thread/resume`, follows `thread/queue/changed`, and removes a queued row when the drained `userMessage` arrives with the matching `clientId`.
 
 The Android app resolves the session with `GET /api/auth/me` and `GET /api/codex/bridge-url` before opening the WebSocket. It never stores OAuth access tokens, refresh tokens, API keys, or copied `CODEX_HOME` credentials.
 
@@ -143,7 +145,7 @@ or run **Actions → Build and publish Android APK → Run workflow**.
 - WebView cookies are managed by Android's WebView cookie store, not copied into app preferences or logs.
 - WebView file/content access is disabled and mixed content is rejected.
 - The screen-share WebView loads a local wrapper through an intercepted same-origin URL, so the iframe can use the existing `SameSite=Strict` session cookie without copying it off the deployment origin. Only the deployment origin may post frame messages.
-- Screen-share clipboard synchronization is disabled by Codex Web: the bridge drops `ClientCutText`, and `x11vnc` runs with `-noclipboard -nosetclipboard`.
+- Screen-share clipboard text crosses the existing authenticated screen-frame channel only during an active session. Remote clipboard updates follow Codex Web's interaction and copy-intent gate before writing Android's clipboard; device text is sent to the host only after an explicit paste action or shortcut.
 - SSL certificate errors are not bypassed. Use a trusted certificate for HTTPS deployments.
 - The app does not modify `codex-core`; it uses the standard Codex Web bridge.
 - The default permission profile asks before sandbox escapes, network access, or protected file changes. Auto Approval delegates review to the app-server's risk reviewer, and Full Access disables approval prompts for the selected thread after an explicit warning.
@@ -153,8 +155,19 @@ or run **Actions → Build and publish Android APK → Run workflow**.
 
 - `app/src/main/java/.../data/`: deployment URL validation, authenticated HTTP discovery, preferences.
 - `app/src/main/java/.../protocol/`: JSON-RPC transport, app-server models/reducer, request responses.
+- `app/src/main/java/.../protocol/ThreadQueue.kt`: `thread/queue/*` parsing, pagination, display labels, and per-thread queue state helpers.
 - `app/src/main/java/.../push/`: UnifiedPush registration, bridge subscription requests, payload validation, and notification rendering.
 - `app/src/main/java/.../ui/`: Compose screens, chat rendering, approval and diagnostics surfaces.
 - `app/src/main/res/raw/screen_share_host.html`: same-origin host wrapper that embeds `/workspace/screen`, relays the screen-frame protocol, and preserves takeover close codes.
 - `app/src/test/`: reducer, project grouping/path browsing, URL/session, and exact approval response tests.
 - `docs/handover/`: implementation handover and protocol notes.
+
+## F-Droid
+
+The F-Droid submission metadata is staged at `fdroid/io.github.alextherajunction.codexweb.yml`,
+with submission instructions in `fdroid/README.md`. The package is not yet available from
+the F-Droid repository.
+
+## License
+
+Codex Web Android is licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).

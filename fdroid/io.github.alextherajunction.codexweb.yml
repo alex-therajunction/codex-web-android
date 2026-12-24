@@ -1,0 +1,47 @@
+AntiFeatures:
+  NonFreeNet:
+    en-US: Connects to a user-provided Codex Web server and AI model provider.
+Categories:
+  - AI Chat
+  - Development
+License: Apache-2.0
+AuthorName: Alex Mercer
+WebSite: https://github.com/alex-therajunction/codex-web-android
+SourceCode: https://github.com/alex-therajunction/codex-web-android
+IssueTracker: https://github.com/alex-therajunction/codex-web-android/issues
+Changelog: https://github.com/alex-therajunction/codex-web-android/releases
+
+AutoName: Codex Web
+Description: |-
+  Codex Web Android is a native client for a self-hosted Codex Web deployment.
+  It signs in through the deployment's existing web login and then provides
+  native controls for browsing projects and conversations, streaming Codex
+  responses, reviewing diffs, approving commands, using an interactive terminal,
+  viewing the host desktop, and receiving UnifiedPush notifications.
+
+  The app does not include a Codex server, an AI model, or credentials. It
+  connects only to the Codex Web instance you configure.
+
+RepoType: git
+Repo: https://github.com/alex-therajunction/codex-web-android.git
+
+Builds:
+  - versionName: 0.1.25
+    versionCode: 39
+    commit: 08678fc8f23f4e5a6bca0fd9421b412fc64281ec
+    subdir: app
+    gradle:
+      - yes
+    prebuild: sed -i -e 's/\.orElse("0\.1\.0")/.orElse("$$VERSION$$")/' -e 's/\.orElse("1")/.orElse("$$VERCODE$$")/'
+      build.gradle.kts
+
+MaintainerNotes: |-
+  Releases use tags like android-v0.1.25. The GitHub workflow takes versionCode
+  from the Actions run number, so new F-Droid build entries must be added
+  manually. F-Droid signs its own builds, so users must uninstall a GitHub
+  release APK before installing the F-Droid build.
+
+AutoUpdateMode: None
+UpdateCheckMode: None
+CurrentVersion: 0.1.25
+CurrentVersionCode: 39
