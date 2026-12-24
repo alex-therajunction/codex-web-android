@@ -18,7 +18,7 @@ Web reference:
 - `CodexWebViewModel.kt` owns the retained deployment session and the screen-share state machine: loading, connecting, connected, disabled, unsupported, already active, taken over, disconnected, error, retry, reconnect, takeover, and close.
 - `ui/screens/ScreenShareScreen.kt` hosts a WebView, reports status and resolution, and renders the status overlays and actions.
 - `res/raw/screen_share_host.html` is a small same-origin wrapper with an iframe for `/workspace/screen`. It relays the existing screen-frame protocol over the Android WebMessage bridge.
-- The wrapper includes a hidden textarea used by the Android IME. Committed text is dispatched to noVNC's canvas as virtual-keyboard key events; Backspace, Enter, and navigation keys are sent as their corresponding RFB keysyms.
+- The wrapper includes a hidden textarea used by the Android IME. Composition updates are diffed and dispatched to noVNC's canvas as virtual-keyboard key events as they arrive, including Backspaces for corrections; Backspace, Enter, and navigation keys are sent as their corresponding RFB keysyms.
 - The wrapper captures noVNC's synthesized pinch and two-drag gesture events before noVNC converts them into remote mouse actions. A pinch scales the iframe locally, and a two-finger drag pans it while zoomed.
 - `MainScreen.kt` adds the menu entry; `CodexWebApp.kt` gives the screen-share surface precedence over the conversation and terminal.
 
@@ -49,7 +49,7 @@ noVNC 1.7 binds its `_socketClose` handler in its constructor, so the web client
 - Reconnect uses the normal WebSocket URL. Takeover adds `takeover=1`; the server closes the previous viewer with `4001`.
 - Sign-out, login expiry, connection failure, and ViewModel teardown all clear screen-share state and release the WebView.
 - The WebView requests Android focus on creation and on touch so hardware key events reach noVNC. Pointer clicks are forwarded through noVNC's RFB pointer events.
-- The keyboard action focuses the wrapper textarea and shows the Android IME. Text is sent only after IME composition commits, avoiding duplicate characters from intermediate composition updates. Closing the viewer hides the IME before releasing the WebView.
+- The keyboard action focuses the wrapper textarea and shows the Android IME. Non-composing text is sent immediately; composing text is sent incrementally by diffing each updated composition against what the host has already received. Committing a composition clears the local composition buffer so the final value is not sent twice. Closing the viewer hides the IME before releasing the WebView.
 
 ## Local zoom
 

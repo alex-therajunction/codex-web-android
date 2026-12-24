@@ -53,6 +53,7 @@
       var gestureZoomWindow = null;
       var lastSocketClose = null;
       var composing = false;
+      var compositionText = '';
       var zoom = 1;
       var panX = 0;
       var panY = 0;
@@ -233,6 +234,32 @@
         });
       }
 
+      function syncCompositionText(text) {
+        var previous = Array.from(compositionText);
+        var next = Array.from(text);
+        var shared = 0;
+        while (
+          shared < previous.length &&
+          shared < next.length &&
+          previous[shared] === next[shared]
+        ) {
+          shared += 1;
+        }
+        for (var index = shared; index < previous.length; index += 1) {
+          sendKeyPair('Backspace', 'Backspace');
+        }
+        if (shared < next.length) {
+          sendText(next.slice(shared).join(''));
+        }
+        compositionText = text;
+      }
+
+      function resetKeyboardInput() {
+        composing = false;
+        compositionText = '';
+        keyboardInput.value = '';
+      }
+
       window.addEventListener('message', function (event) {
         if (
           event.origin !== window.location.origin ||
@@ -287,12 +314,12 @@
       };
 
       window.codexScreenKeyboard = function () {
-        keyboardInput.value = '';
+        resetKeyboardInput();
         keyboardInput.focus();
       };
 
       window.codexScreenKeyboardHide = function () {
-        keyboardInput.value = '';
+        resetKeyboardInput();
         keyboardInput.blur();
       };
 
@@ -321,19 +348,25 @@
 
       keyboardInput.addEventListener('compositionstart', function () {
         composing = true;
+        compositionText = keyboardInput.value;
       });
 
       keyboardInput.addEventListener('compositionend', function (event) {
-        composing = false;
-        var text = keyboardInput.value || event.data || '';
-        keyboardInput.value = '';
-        if (text) sendText(text);
+        if (composing) {
+          syncCompositionText(keyboardInput.value || event.data || '');
+        }
+        resetKeyboardInput();
       });
 
-      keyboardInput.addEventListener('input', function () {
-        if (composing) return;
+      keyboardInput.addEventListener('input', function (event) {
+        if (composing || event.isComposing) {
+          composing = true;
+          syncCompositionText(keyboardInput.value || event.data || '');
+          return;
+        }
         var text = keyboardInput.value;
         keyboardInput.value = '';
+        compositionText = '';
         if (text) sendText(text);
       });
     })();
