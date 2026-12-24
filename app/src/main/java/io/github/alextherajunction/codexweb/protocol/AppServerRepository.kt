@@ -39,6 +39,7 @@ class AppServerRepository(
     val state: StateFlow<AppServerSnapshot> = _state.asStateFlow()
     private val sendMutex = Mutex()
     private val resumedThreads = mutableSetOf<String>()
+    private val queueListSequences = ConcurrentHashMap<String, Long>()
     private val terminalListeners = ConcurrentHashMap<String, (TerminalProcessEvent) -> Unit>()
     private val pendingRequestReplies = PendingRequestReplyLedger()
     private val pendingRequestLock = Any()
@@ -51,8 +52,17 @@ class AppServerRepository(
                 parseTerminalProcessEvent(notification)?.let { event ->
                     terminalListeners[event.processHandle]?.invoke(event)
                 }
+                val queueChangedThreadId = parseThreadQueueChangedThreadId(notification)
                 _state.update {
                     it.applyNotification(notification).withLiveBridgeConnection()
+                }
+                if (queueChangedThreadId != null) {
+                    scope.launch {
+                        refreshThreadQueueOrDiagnose(
+                            threadId = queueChangedThreadId,
+                            source = "app-server.thread/queue/changed",
+                        )
+                    }
                 }
             }
         }
@@ -366,6 +376,10 @@ class AppServerRepository(
                 )
             }
         }
+        refreshThreadQueueOrDiagnose(
+            threadId = threadId,
+            source = "app-server.thread/queue/list",
+        )
 
         val response = rpc.request("thread/read", buildJsonObject { put("threadId", threadId) })
         val threadJson = response.asObjectOrNull()?.obj("thread")
@@ -587,8 +601,7 @@ class AppServerRepository(
 
             if (threadId !in resumedThreads) {
                 runCatching {
-                    rpc.request("thread/resume", buildJsonObject { put("threadId", threadId) })
-                    resumedThreads += threadId
+                    ensureThreadResumed(threadId)
                 }
             }
 
@@ -622,6 +635,115 @@ class AppServerRepository(
                         ),
                     )
                 }
+            }
+        }
+    }
+
+    suspend fun listThreadQueue(threadId: String): List<QueuedSubmission> =
+        refreshThreadQueue(threadId)
+
+    suspend fun enqueueThreadMessage(
+        threadId: String,
+        text: String,
+    ): QueuedSubmission {
+        val message = text.trim()
+        if (message.isEmpty()) throw RpcException("Message cannot be empty")
+        ensureThreadResumed(threadId)
+
+        val clientUserMessageId = UUID.randomUUID().toString()
+        val response = rpc.request(
+            "thread/queue/add",
+            buildJsonObject {
+                put("threadId", threadId)
+                put("clientUserMessageId", clientUserMessageId)
+                putJsonArray("input") {
+                    add(buildJsonObject {
+                        put("type", "text")
+                        put("text", message)
+                        put("text_elements", buildJsonArray { })
+                    })
+                }
+            },
+        )
+        val submission = response.asObjectOrNull()
+            ?.obj("queuedSubmission")
+            ?.let(::parseQueuedSubmission)
+            ?: throw RpcException("app-server returned an invalid queued submission")
+        _state.update {
+            it.upsertQueuedSubmission(threadId, submission)
+        }
+        refreshThreadQueueOrDiagnose(
+            threadId = threadId,
+            source = "app-server.thread/queue/add",
+        )
+        return submission
+    }
+
+    suspend fun deleteThreadQueueItem(
+        threadId: String,
+        queuedSubmissionId: String,
+    ): Boolean {
+        val response = rpc.request(
+            "thread/queue/delete",
+            buildJsonObject {
+                put("threadId", threadId)
+                put("queuedSubmissionId", queuedSubmissionId)
+            },
+        )
+        val deleted = response.asObjectOrNull()?.boolean("deleted")
+            ?: throw RpcException("app-server returned an invalid thread/queue/delete response")
+        if (deleted) {
+            _state.update {
+                it.removeQueuedSubmission(threadId, queuedSubmissionId)
+            }
+        }
+        refreshThreadQueueOrDiagnose(
+            threadId = threadId,
+            source = "app-server.thread/queue/delete",
+        )
+        return deleted
+    }
+
+    private suspend fun ensureThreadResumed(threadId: String) {
+        if (threadId in resumedThreads) return
+        rpc.request("thread/resume", buildJsonObject { put("threadId", threadId) })
+        resumedThreads += threadId
+    }
+
+    private suspend fun refreshThreadQueue(threadId: String): List<QueuedSubmission> {
+        val sequence = queueListSequences.compute(threadId) { _, previous ->
+            (previous ?: 0L) + 1L
+        } ?: 0L
+        val submissions = readAllThreadQueueSubmissions(
+            request = { params -> rpc.request("thread/queue/list", params) },
+            threadId = threadId,
+        )
+        _state.update { current ->
+            if (queueListSequences[threadId] != sequence) {
+                current
+            } else {
+                current.withThreadQueue(threadId, submissions)
+            }
+        }
+        return submissions
+    }
+
+    private suspend fun refreshThreadQueueOrDiagnose(
+        threadId: String,
+        source: String,
+    ) {
+        try {
+            refreshThreadQueue(threadId)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            _state.update {
+                it.copy(
+                    diagnostics = it.appendDiagnostic(
+                        source,
+                        error.message ?: "Thread queue refresh failed",
+                    ),
+                )
             }
         }
     }

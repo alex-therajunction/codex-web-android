@@ -14,6 +14,7 @@ private val knownNoOpNotifications = setOf(
     "thread/realtime/started",
     "thread/realtime/closed",
     "thread/realtime/error",
+    "thread/queue/changed",
     "serverRequest/resolved",
     "process/outputDelta",
     "process/exited",
@@ -171,13 +172,19 @@ fun AppServerSnapshot.withThread(thread: ThreadInfo): AppServerSnapshot {
 fun AppServerSnapshot.hydrateThread(thread: ThreadInfo): AppServerSnapshot {
     val activeTurnId = thread.turns.lastOrNull { it.status == "inProgress" }?.id
     val turns = preserveTurnDiffs(thread.turns, turnsByThread[thread.id].orEmpty())
-    return withThread(thread).copy(
+    val hydrated = withThread(thread).copy(
         turnsByThread = turnsByThread + (thread.id to turns),
         activeTurnByThread = if (activeTurnId != null) {
             activeTurnByThread + (thread.id to activeTurnId)
         } else {
             activeTurnByThread - thread.id
         },
+    )
+    return hydrated.removeDeliveredQueuedSubmissions(
+        threadId = thread.id,
+        clientIds = turns.flatMap { turn ->
+            turn.items.mapNotNull { it.clientId }
+        }.toSet(),
     )
 }
 
@@ -242,7 +249,7 @@ private fun AppServerSnapshot.applyTurn(
     } else {
         activeTurnByThread + (threadId to turn.id)
     }
-    return copy(
+    val updated = copy(
         turnsByThread = turnsByThread + (threadId to nextTurns),
         activeTurnByThread = activeTurns,
         threads = threads.map {
@@ -253,6 +260,10 @@ private fun AppServerSnapshot.applyTurn(
             }
         }.sortedByDescending { it.updatedAt },
         lastError = if (completed) turn.error ?: lastError else lastError,
+    )
+    return updated.removeDeliveredQueuedSubmissions(
+        threadId = threadId,
+        clientIds = merged.items.mapNotNull { it.clientId }.toSet(),
     )
 }
 
@@ -268,7 +279,11 @@ private fun AppServerSnapshot.upsertNotificationItem(
         RpcNotification(if (completed) "item/completed" else "item/started", params),
     )
     val item = parseChatItem(itemJson).copy(isStreaming = !completed)
-    return putItem(threadId, turnId, item)
+    val updated = putItem(threadId, turnId, item)
+    return updated.removeDeliveredQueuedSubmissions(
+        threadId = threadId,
+        clientIds = item.clientId?.let(::setOf).orEmpty(),
+    )
 }
 
 private fun AppServerSnapshot.applyFileChangePatch(params: JsonObject): AppServerSnapshot {

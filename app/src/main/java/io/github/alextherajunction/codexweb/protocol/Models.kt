@@ -248,6 +248,7 @@ data class ChatItem(
     val status: String = "",
     val isStreaming: Boolean = false,
     val terminalInput: String = "",
+    val clientId: String? = null,
 )
 
 data class TurnPage(
@@ -371,6 +372,7 @@ data class AppServerSnapshot(
     val selectedThreadId: String? = null,
     val turnsByThread: Map<String, List<TurnInfo>> = emptyMap(),
     val activeTurnByThread: Map<String, String> = emptyMap(),
+    val queuedSubmissionsByThreadId: Map<String, List<QueuedSubmission>> = emptyMap(),
     val threadStatusByThread: Map<String, String> = emptyMap(),
     val planByThread: Map<String, PlanInfo> = emptyMap(),
     val usageByThread: Map<String, UsageInfo> = emptyMap(),
@@ -393,6 +395,9 @@ data class AppServerSnapshot(
 
     val selectedActiveTurnId: String?
         get() = selectedThreadId?.let { activeTurnByThread[it] }
+
+    val selectedQueuedSubmissions: List<QueuedSubmission>
+        get() = selectedThreadId?.let { queuedSubmissionsByThreadId[it] }.orEmpty()
 
     val selectedUsage: UsageInfo?
         get() = selectedThreadId?.let { usageByThread[it] }
@@ -429,7 +434,9 @@ internal fun parseChatItem(json: JsonObject): ChatItem {
                     else -> null
                 }
             }.orEmpty().joinToString("\n")
-            item(text = text)
+            item(text = text).copy(
+                clientId = json.string("clientId")?.takeIf { it.isNotBlank() },
+            )
         }
         "agentMessage" -> item(text = json.string("text").orEmpty())
         "reasoning" -> {

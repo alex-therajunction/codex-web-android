@@ -93,17 +93,18 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.alextherajunction.codexweb.AppUiState
-import io.github.alextherajunction.codexweb.QueuedMessage
 import io.github.alextherajunction.codexweb.slashCommandSuggestions
 import io.github.alextherajunction.codexweb.protocol.AppServerSnapshot
 import io.github.alextherajunction.codexweb.protocol.ApprovalDecision
 import io.github.alextherajunction.codexweb.protocol.PendingRequest
 import io.github.alextherajunction.codexweb.protocol.PermissionProfile
 import io.github.alextherajunction.codexweb.protocol.ProjectGroup
+import io.github.alextherajunction.codexweb.protocol.QueuedSubmission
 import io.github.alextherajunction.codexweb.protocol.ThreadInfo
 import io.github.alextherajunction.codexweb.protocol.TurnInfo
 import io.github.alextherajunction.codexweb.protocol.groupThreadsByProjects
 import io.github.alextherajunction.codexweb.protocol.normalizeProjectPath
+import io.github.alextherajunction.codexweb.protocol.queuedSubmissionDisplayText
 import io.github.alextherajunction.codexweb.ui.components.ChatItemRow
 import io.github.alextherajunction.codexweb.ui.components.ComposerCommandDialog
 import io.github.alextherajunction.codexweb.ui.components.ContextChips
@@ -145,7 +146,7 @@ fun MainScreen(
     onPermissionSelected: (PermissionProfile, Boolean) -> Unit,
     onComposerChange: (String) -> Unit,
     onSend: () -> Unit,
-    onRemoveQueuedMessage: (String) -> Unit,
+    onCancelQueuedMessage: (String) -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenScreenShare: () -> Unit,
     onInterrupt: () -> Unit,
@@ -479,16 +480,15 @@ fun MainScreen(
                     value = state.composerText,
                     sending = state.sending,
                     activeTurnId = activeTurnId,
-                    queuedMessages = state.queuedMessages.filter {
-                        it.threadId == snapshot.selectedThreadId
-                    },
+                    queuedMessages = snapshot.selectedQueuedSubmissions,
+                    deletingQueuedSubmissionIds = state.deletingQueuedSubmissionIds,
                     goalPromptMode = state.goalPromptMode,
                     planMode = state.planMode,
                     onValueChange = onComposerChange,
                     onGoalPromptCancel = onDismissGoalPrompt,
                     onPlanModeChange = onPlanModeChange,
                     onSend = onSend,
-                    onRemoveQueuedMessage = onRemoveQueuedMessage,
+                    onCancelQueuedMessage = onCancelQueuedMessage,
                     onInterrupt = onInterrupt,
                 )
             }
@@ -1265,14 +1265,15 @@ private fun Composer(
     value: String,
     sending: Boolean,
     activeTurnId: String?,
-    queuedMessages: List<QueuedMessage>,
+    queuedMessages: List<QueuedSubmission>,
+    deletingQueuedSubmissionIds: Set<String>,
     goalPromptMode: Boolean,
     planMode: Boolean,
     onValueChange: (String) -> Unit,
     onGoalPromptCancel: () -> Unit,
     onPlanModeChange: (Boolean) -> Unit,
     onSend: () -> Unit,
-    onRemoveQueuedMessage: (String) -> Unit,
+    onCancelQueuedMessage: (String) -> Unit,
     onInterrupt: () -> Unit,
 ) {
     val commandSuggestions = remember(value, goalPromptMode) {
@@ -1287,6 +1288,7 @@ private fun Composer(
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             queuedMessages.forEach { message ->
+                val deleting = message.id in deletingQueuedSubmissionIds
                 Surface(
                     color = CodexSurfaceHigh,
                     shape = RoundedCornerShape(12.dp),
@@ -1303,7 +1305,7 @@ private fun Composer(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            message.text,
+                            queuedSubmissionDisplayText(message).ifBlank { "Queued message" },
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.labelMedium,
                             color = CodexMuted,
@@ -1311,15 +1313,24 @@ private fun Composer(
                             overflow = TextOverflow.Ellipsis,
                         )
                         IconButton(
-                            onClick = { onRemoveQueuedMessage(message.id) },
+                            onClick = { onCancelQueuedMessage(message.id) },
+                            enabled = !deleting,
                             modifier = Modifier.size(32.dp),
                         ) {
-                            Icon(
-                                Icons.Rounded.Close,
-                                contentDescription = "Cancel queued message",
-                                tint = CodexMuted,
-                                modifier = Modifier.size(16.dp),
-                            )
+                            if (deleting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = CodexMuted,
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Cancel queued message",
+                                    tint = CodexMuted,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -1463,15 +1474,25 @@ private fun Composer(
                             }
                             if (value.isNotBlank()) {
                                 Spacer(Modifier.width(8.dp))
-                                FilledIconButton(
-                                    onClick = onSend,
-                                    modifier = Modifier.size(48.dp),
-                                    colors = IconButtonDefaults.filledIconButtonColors(
-                                        containerColor = CodexLime,
-                                        contentColor = Color(0xFF12150F),
-                                    ),
-                                ) {
-                                    Icon(Icons.Rounded.Send, contentDescription = "Queue message")
+                                if (sending) {
+                                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(22.dp),
+                                            strokeWidth = 2.dp,
+                                            color = CodexLime,
+                                        )
+                                    }
+                                } else {
+                                    FilledIconButton(
+                                        onClick = onSend,
+                                        modifier = Modifier.size(48.dp),
+                                        colors = IconButtonDefaults.filledIconButtonColors(
+                                            containerColor = CodexLime,
+                                            contentColor = Color(0xFF12150F),
+                                        ),
+                                    ) {
+                                        Icon(Icons.Rounded.Send, contentDescription = "Queue message")
+                                    }
                                 }
                             }
                         }

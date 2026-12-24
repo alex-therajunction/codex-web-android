@@ -92,7 +92,7 @@ fun CodexWebApp(viewModel: CodexWebViewModel) {
                 },
                 onComposerChange = viewModel::updateComposer,
                 onSend = viewModel::sendMessage,
-                onRemoveQueuedMessage = viewModel::removeQueuedMessage,
+                onCancelQueuedMessage = viewModel::cancelQueuedMessage,
                 onOpenTerminal = viewModel::openTerminal,
                 onOpenScreenShare = viewModel::openScreenShare,
                 onInterrupt = viewModel::interrupt,

@@ -75,7 +75,7 @@ data class AppUiState(
     val composerText: String = "",
     val composerDraftKey: String = NEW_CHAT_COMPOSER_DRAFT_KEY,
     val composerDrafts: Map<String, String> = emptyMap(),
-    val queuedMessages: List<QueuedMessage> = emptyList(),
+    val deletingQueuedSubmissionIds: Set<String> = emptySet(),
     val hiddenTurnIdsByThread: Map<String, Set<String>> = emptyMap(),
     val sending: Boolean = false,
     val openingThreadId: String? = null,
@@ -154,6 +154,9 @@ data class ScreenShareUiState(
 internal fun ScreenShareUiState.reduceFrameMessage(
     message: ScreenShareFrameMessage,
 ): ScreenShareUiState = when (message) {
+    is ScreenShareFrameMessage.Clipboard,
+    is ScreenShareFrameMessage.PasteRequest,
+    -> this
     ScreenShareFrameMessage.Ready -> copy(status = ScreenShareStatus.CONNECTING)
     is ScreenShareFrameMessage.Error -> copy(
         status = ScreenShareStatus.ERROR,
@@ -1025,7 +1028,14 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
         }
         if (snapshot.selectedActiveTurnId != null) {
             if (!isGoalPrompt && !text.startsWith("/")) {
-                queueComposerMessage(current, text, submittedDraft, originDraftKey)
+                val threadId = snapshot.selectedThreadId ?: return
+                enqueueComposerMessage(
+                    repo = repo,
+                    threadId = threadId,
+                    text = text,
+                    submittedDraft = submittedDraft,
+                    originDraftKey = originDraftKey,
+                )
                 return
             }
             if (isGoalPrompt || !commandCanRunDuringTurn) return
@@ -1208,78 +1218,63 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun removeQueuedMessage(id: String) {
+    fun cancelQueuedMessage(id: String) {
+        val repo = repository ?: return
+        val threadId = _state.value.snapshot.selectedThreadId ?: return
+        if (id in _state.value.deletingQueuedSubmissionIds) return
         _state.update {
-            it.copy(queuedMessages = it.queuedMessages.filterNot { message -> message.id == id })
+            it.copy(
+                deletingQueuedSubmissionIds = it.deletingQueuedSubmissionIds + id,
+                error = null,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val deleted = repo.deleteThreadQueueItem(threadId, id)
+                if (!deleted) {
+                    _state.update {
+                        it.copy(error = "The queued message was already delivered or removed.")
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.update {
+                    it.copy(error = "Failed to cancel queued message: ${friendlyMessage(error)}")
+                }
+            } finally {
+                _state.update {
+                    it.copy(
+                        deletingQueuedSubmissionIds = it.deletingQueuedSubmissionIds - id,
+                    )
+                }
+            }
         }
     }
 
-    private fun queueComposerMessage(
-        current: AppUiState,
+    private fun enqueueComposerMessage(
+        repo: AppServerRepository,
+        threadId: String,
         text: String,
         submittedDraft: String,
         originDraftKey: String,
     ) {
-        val threadId = current.snapshot.selectedThreadId ?: return
-        val cwd = current.cwdInput.ifBlank { current.snapshot.workspaceCwd }
-        val queued = QueuedMessage(
-            id = UUID.randomUUID().toString(),
-            threadId = threadId,
-            text = text,
-            cwd = cwd,
-            modelId = current.snapshot.selectedModelId,
-            reasoningEffort = current.snapshot.selectedReasoningEffort,
-            mode = if (current.planMode) "plan" else "default",
-        )
-        _state.update {
-            it.copy(
-                queuedMessages = it.queuedMessages + queued,
-                error = null,
-            ).afterComposerSend(originDraftKey, submittedDraft)
-        }
-    }
-
-    private fun drainQueuedMessages(repo: AppServerRepository) {
-        if (repository !== repo) return
-        while (true) {
-            val current = _state.value
-            val next = current.nextRunnableQueuedMessage() ?: return
-            val claimed = current.copy(
-                queuedMessages = current.queuedMessages.filterNot { it.id == next.id },
-                sending = true,
-                error = null,
-            )
-            if (!_state.compareAndSet(current, claimed)) continue
-
-            viewModelScope.launch {
-                try {
-                    repo.sendMessage(
-                        text = next.text,
-                        cwd = next.cwd,
-                        model = next.modelId,
-                        effort = next.reasoningEffort,
-                        mode = next.mode,
-                        targetThreadId = next.threadId,
-                    )
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    _state.update {
-                        val queuedMessages = if (it.queuedMessages.any { message -> message.id == next.id }) {
-                            it.queuedMessages
-                        } else {
-                            listOf(next) + it.queuedMessages
-                        }
-                        it.copy(
-                            queuedMessages = queuedMessages,
-                            error = error.message ?: "Could not send queued message",
-                        )
-                    }
-                } finally {
-                    _state.update { it.copy(sending = false) }
+        _state.update { it.copy(sending = true, error = null) }
+        viewModelScope.launch {
+            try {
+                repo.enqueueThreadMessage(threadId, text)
+                _state.update {
+                    it.afterComposerSend(originDraftKey, submittedDraft)
                 }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.update {
+                    it.copy(error = "Could not queue message: ${friendlyMessage(error)}")
+                }
+            } finally {
+                _state.update { it.copy(sending = false) }
             }
-            return
         }
     }
 
@@ -1626,7 +1621,6 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
                             wasConnected = false
                             startReconnect(repo)
                         }
-                        drainQueuedMessages(repo)
                     }
                 }
                 repo.connect(session)
@@ -1753,7 +1747,7 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
                 phase = AppPhase.SIGNED_OUT,
                 urlInput = url.trim(),
                 error = message,
-                queuedMessages = emptyList(),
+                deletingQueuedSubmissionIds = emptySet(),
             )
         }
     }

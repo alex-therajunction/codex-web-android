@@ -218,6 +218,38 @@ class SessionReducerTest {
         assertTrue(state.diagnostics.none { it.method.startsWith("unhandled:") })
     }
 
+    @Test
+    fun `drained queued message clears matching queue row without duplicating history`() {
+        val queued = QueuedSubmission(
+            id = "queued-1",
+            clientUserMessageId = "client-queued-1",
+            input = listOf(QueuedUserInput.Text("follow up")),
+        )
+        var state = AppServerSnapshot(
+            selectedThreadId = "t1",
+            queuedSubmissionsByThreadId = mapOf("t1" to listOf(queued)),
+        )
+
+        state = state.applyNotification(
+            notification(
+                "turn/started",
+                """{"threadId":"t1","turn":{"id":"turn2","status":"inProgress","items":[{"type":"userMessage","id":"message-1","clientId":"client-queued-1","content":[{"type":"text","text":"follow up","text_elements":[]}]}]}}""",
+            ),
+        )
+        state = state.applyNotification(
+            notification(
+                "item/started",
+                """{"threadId":"t1","turnId":"turn2","item":{"type":"userMessage","id":"message-1","clientId":"client-queued-1","content":[{"type":"text","text":"follow up","text_elements":[]}]}}""",
+            ),
+        )
+
+        assertTrue(state.selectedQueuedSubmissions.isEmpty())
+        val userMessages = state.selectedTurns.single().items.filter { it.id == "message-1" }
+        assertEquals(1, userMessages.size)
+        assertEquals("client-queued-1", userMessages.single().clientId)
+        assertEquals("follow up", userMessages.single().text)
+    }
+
     private fun notification(method: String, params: String): RpcNotification =
         RpcNotification(method, json.parseToJsonElement(params).jsonObject as JsonObject)
 

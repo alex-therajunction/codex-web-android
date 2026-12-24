@@ -1,9 +1,15 @@
 package io.github.alextherajunction.codexweb.ui.screens
 
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.view.MotionEvent
+import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
@@ -19,19 +25,22 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,6 +52,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -74,6 +84,7 @@ import io.github.alextherajunction.codexweb.ui.theme.CodexSurface
 import io.github.alextherajunction.codexweb.ui.theme.CodexSurfaceHigh
 import java.io.ByteArrayInputStream
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.put
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -89,6 +100,10 @@ fun ScreenShareScreen(
     onViewDetached: () -> Unit,
 ) {
     val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val clipboardManager = remember(context) {
+        context.getSystemService(ClipboardManager::class.java)
+    }
     val inputMethodManager = remember(context) {
         context.getSystemService(InputMethodManager::class.java)
     }
@@ -97,6 +112,36 @@ fun ScreenShareScreen(
     var webView by remember { mutableStateOf<WebView?>(null) }
     var readyGeneration by remember { mutableIntStateOf(0) }
     var sentCommandKey by remember { mutableStateOf<String?>(null) }
+    var clipboardMenuOpen by remember { mutableStateOf(false) }
+
+    DisposableEffect(activity) {
+        val window = activity?.window
+        val previousSoftInputMode = window?.attributes?.softInputMode
+        window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+        onDispose {
+            if (window != null && previousSoftInputMode != null) {
+                window.setSoftInputMode(previousSoftInputMode)
+            }
+        }
+    }
+
+    fun readClipboardText(): String = runCatching {
+        clipboardManager?.primaryClip
+            ?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)
+            ?.coerceToText(context)
+            ?.toString()
+            .orEmpty()
+    }.getOrDefault("")
+
+    fun writeClipboardText(text: String) {
+        if (text.isEmpty()) return
+        runCatching {
+            clipboardManager?.setPrimaryClip(
+                ClipData.newPlainText(CLIPBOARD_LABEL, text),
+            )
+        }
+    }
 
     fun hideKeyboard() {
         val view = webView ?: return
@@ -123,6 +168,32 @@ fun ScreenShareScreen(
         val view = webView ?: return
         view.evaluateJavascript(
             "window.codexScreenResetZoom && window.codexScreenResetZoom();",
+            null,
+        )
+    }
+
+    fun pasteClipboardInto(view: WebView, shiftKey: Boolean) {
+        val text = readClipboardText()
+        if (text.isEmpty()) return
+        view.evaluateJavascript(
+            "window.codexScreenPasteFromDevice && " +
+                "window.codexScreenPasteFromDevice(${JsonPrimitive(text)}, $shiftKey);",
+            null,
+        )
+    }
+
+    fun pasteFromDevice() {
+        val view = webView ?: return
+        view.requestFocus()
+        pasteClipboardInto(view, shiftKey = false)
+    }
+
+    fun copyRemoteSelection() {
+        val view = webView ?: return
+        view.requestFocus()
+        view.evaluateJavascript(
+            "window.codexScreenCopyRemoteSelection && " +
+                "window.codexScreenCopyRemoteSelection();",
             null,
         )
     }
@@ -159,9 +230,7 @@ fun ScreenShareScreen(
     }
 
     Scaffold(
-        modifier = Modifier
-            .fillMaxSize()
-            .imePadding(),
+        modifier = Modifier.fillMaxSize(),
         containerColor = CodexInk,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
@@ -202,6 +271,39 @@ fun ScreenShareScreen(
                         enabled = state.status == ScreenShareStatus.CONNECTED,
                     ) {
                         Icon(Icons.Rounded.Keyboard, contentDescription = "Show keyboard")
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { clipboardMenuOpen = true },
+                            enabled = state.status == ScreenShareStatus.CONNECTED,
+                        ) {
+                            Icon(Icons.Rounded.ContentPaste, contentDescription = "Clipboard actions")
+                        }
+                        DropdownMenu(
+                            expanded = clipboardMenuOpen,
+                            onDismissRequest = { clipboardMenuOpen = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Paste device clipboard") },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.ContentPaste, contentDescription = null)
+                                },
+                                onClick = {
+                                    clipboardMenuOpen = false
+                                    pasteFromDevice()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Copy remote selection") },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null)
+                                },
+                                onClick = {
+                                    clipboardMenuOpen = false
+                                    copyRemoteSelection()
+                                },
+                            )
+                        }
                     }
                     IconButton(
                         onClick = ::resetZoom,
@@ -250,10 +352,19 @@ fun ScreenShareScreen(
                             ) {
                                 if (!isMainFrame) return
                                 val raw = message.data ?: return
-                                if (parseScreenShareFrameMessage(raw) == ScreenShareFrameMessage.Ready) {
-                                    readyGeneration += 1
+                                when (val parsed = parseScreenShareFrameMessage(raw)) {
+                                    ScreenShareFrameMessage.Ready -> {
+                                        readyGeneration += 1
+                                        currentOnFrameMessage(raw)
+                                    }
+                                    is ScreenShareFrameMessage.Clipboard -> {
+                                        writeClipboardText(parsed.text)
+                                    }
+                                    is ScreenShareFrameMessage.PasteRequest -> {
+                                        pasteClipboardInto(view, parsed.shiftKey)
+                                    }
+                                    else -> currentOnFrameMessage(raw)
                                 }
-                                currentOnFrameMessage(raw)
                             }
                         }
                         WebView(viewContext).apply {
@@ -333,7 +444,11 @@ fun ScreenShareScreen(
                                 null,
                             )
                         }
-                        runCatching { WebViewCompat.removeWebMessageListener(view, MESSAGE_OBJECT_NAME) }
+                        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                            runCatching {
+                                WebViewCompat.removeWebMessageListener(view, MESSAGE_OBJECT_NAME)
+                            }
+                        }
                         view.stopLoading()
                         view.destroy()
                         if (webView === view) webView = null
@@ -480,7 +595,14 @@ private fun statusColor(status: ScreenShareStatus): Color = when (status) {
     else -> Color(0xFF6F7782)
 }
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 private const val MESSAGE_OBJECT_NAME = "codexScreenShare"
 private const val HOST_PATH = "/__codex_android/screen-share-host"
+private const val CLIPBOARD_LABEL = "Shared desktop"
 private const val WEB_MESSAGE_UNSUPPORTED =
     "{\"type\":\"screen-frame/error\",\"message\":\"This Android WebView does not support screen sharing. Update Android System WebView and try again.\"}"

@@ -5,6 +5,7 @@ import java.net.URI
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 
@@ -27,6 +28,10 @@ enum class ScreenShareFrameState {
 
 sealed interface ScreenShareFrameMessage {
     data object Ready : ScreenShareFrameMessage
+
+    data class Clipboard(val text: String) : ScreenShareFrameMessage
+
+    data class PasteRequest(val shiftKey: Boolean = false) : ScreenShareFrameMessage
 
     data class Status(
         val state: ScreenShareFrameState,
@@ -65,6 +70,21 @@ fun parseScreenShareFrameMessage(raw: String): ScreenShareFrameMessage? {
     }.getOrNull() ?: return null
     return when (value.string("type")) {
         "screen-frame/ready" -> ScreenShareFrameMessage.Ready
+        "screen-frame/clipboard" -> ScreenShareFrameMessage.Clipboard(
+            text = value.string("text") ?: return null,
+        )
+        "screen-frame/paste-request" -> {
+            val shiftKeyElement = value["shiftKey"]
+            if (
+                shiftKeyElement != null &&
+                (shiftKeyElement as? JsonPrimitive)?.booleanOrNull == null
+            ) {
+                return null
+            }
+            ScreenShareFrameMessage.PasteRequest(
+                shiftKey = (shiftKeyElement as? JsonPrimitive)?.booleanOrNull ?: false,
+            )
+        }
         "screen-frame/error" -> {
             val message = value.string("message")?.takeIf { it.isNotBlank() } ?: return null
             ScreenShareFrameMessage.Error(message)

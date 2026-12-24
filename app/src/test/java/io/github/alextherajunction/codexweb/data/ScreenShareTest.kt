@@ -73,6 +73,22 @@ class ScreenShareTest {
             parseScreenShareFrameMessage("""{"type":"screen-frame/ready"}"""),
         )
         assertEquals(
+            ScreenShareFrameMessage.Clipboard("copied from host"),
+            parseScreenShareFrameMessage(
+                """{"type":"screen-frame/clipboard","text":"copied from host"}""",
+            ),
+        )
+        assertEquals(
+            ScreenShareFrameMessage.PasteRequest(shiftKey = true),
+            parseScreenShareFrameMessage(
+                """{"type":"screen-frame/paste-request","shiftKey":true}""",
+            ),
+        )
+        assertEquals(
+            ScreenShareFrameMessage.PasteRequest(),
+            parseScreenShareFrameMessage("""{"type":"screen-frame/paste-request"}"""),
+        )
+        assertEquals(
             ScreenShareFrameMessage.Status(
                 state = ScreenShareFrameState.CONNECTED,
                 width = 1920,
@@ -99,6 +115,14 @@ class ScreenShareTest {
             ),
         )
         assertNull(parseScreenShareFrameMessage("not json"))
+        assertNull(
+            parseScreenShareFrameMessage("""{"type":"screen-frame/clipboard"}"""),
+        )
+        assertNull(
+            parseScreenShareFrameMessage(
+                """{"type":"screen-frame/paste-request","shiftKey":"yes"}""",
+            ),
+        )
         assertNull(
             parseScreenShareFrameMessage(
                 """{"type":"screen-frame/status","state":"connected","width":0}""",
@@ -146,6 +170,14 @@ class ScreenShareTest {
         assertEquals(
             ScreenShareStatus.ERROR,
             base.reduceFrameMessage(ScreenShareFrameMessage.Error("VNC server launch failed")).status,
+        )
+        assertEquals(
+            connected,
+            connected.reduceFrameMessage(ScreenShareFrameMessage.Clipboard("host text")),
+        )
+        assertEquals(
+            connected,
+            connected.reduceFrameMessage(ScreenShareFrameMessage.PasteRequest()),
         )
     }
 

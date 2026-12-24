@@ -52,6 +52,7 @@
       var socketProbeInstalled = false;
       var gestureZoomWindow = null;
       var lastSocketClose = null;
+      var clipboardFocusUntil = 0;
       var composing = false;
       var compositionText = '';
       var zoom = 1;
@@ -61,6 +62,7 @@
       var twoDragState = null;
 
       var MAX_ZOOM = 4;
+      var REMOTE_CLIPBOARD_COPY_INTENT_MS = 20000;
 
       var specialKeys = {
         Enter: 'Enter',
@@ -84,6 +86,67 @@
           typeof window.codexScreenShare.postMessage === 'function'
         ) {
           window.codexScreenShare.postMessage(JSON.stringify(message));
+        }
+      }
+
+      function installNativeClipboardBridge() {
+        var frameWindow = frame.contentWindow;
+        if (!frameWindow) return;
+
+        var frameDocument = null;
+        try {
+          frameDocument = frame.contentDocument;
+        } catch (error) {
+          return;
+        }
+        if (!frameDocument) return;
+        if (
+          frameWindow.navigator.clipboard &&
+          frameWindow.navigator.clipboard.__codexNativeClipboard === true
+        ) {
+          return;
+        }
+
+        var nativeClipboard = {
+          __codexNativeClipboard: true,
+          writeText: function (text) {
+            report({
+              type: 'screen-frame/clipboard',
+              text: text == null ? '' : String(text)
+            });
+            return frameWindow.Promise.resolve();
+          }
+        };
+
+        try {
+          Object.defineProperty(frameWindow.navigator, 'clipboard', {
+            configurable: true,
+            enumerable: true,
+            value: nativeClipboard
+          });
+        } catch (error) {
+          try {
+            Object.defineProperty(frameWindow.Navigator.prototype, 'clipboard', {
+              configurable: true,
+              get: function () { return nativeClipboard; }
+            });
+          } catch (_) {
+            return;
+          }
+        }
+
+        try {
+          var originalHasFocus = frameDocument.hasFocus.bind(frameDocument);
+          Object.defineProperty(frameDocument, 'hasFocus', {
+            configurable: true,
+            value: function () {
+              return Date.now() < clipboardFocusUntil ||
+                document.hasFocus() ||
+                originalHasFocus();
+            }
+          });
+        } catch (error) {
+          // Clipboard writes still work when the iframe reports focus itself.
         }
       }
 
@@ -204,6 +267,106 @@
         }
       }
 
+      function pasteTextToHost(text, shiftKey) {
+        var value = text == null ? '' : String(text);
+        var frameWindow = frame.contentWindow;
+        var canvas = screenCanvas();
+        if (!value || !frameWindow || !canvas) return false;
+
+        clipboardFocusUntil = Date.now() + REMOTE_CLIPBOARD_COPY_INTENT_MS;
+        canvas.dispatchEvent(
+          new frameWindow.KeyboardEvent('keydown', {
+            key: 'v',
+            code: 'KeyV',
+            ctrlKey: true,
+            metaKey: false,
+            altKey: false,
+            shiftKey: shiftKey === true,
+            bubbles: true,
+            cancelable: true
+          })
+        );
+
+        var pasteEvent = new frameWindow.Event('paste', {
+          bubbles: true,
+          cancelable: true
+        });
+        var clipboardData = {
+          getData: function (type) {
+            return type === 'text/plain' ? value : '';
+          }
+        };
+        try {
+          Object.defineProperty(pasteEvent, 'clipboardData', {
+            value: clipboardData
+          });
+        } catch (error) {
+          pasteEvent.clipboardData = clipboardData;
+        }
+        canvas.dispatchEvent(pasteEvent);
+        return true;
+      }
+
+      function copyRemoteSelection() {
+        var frameWindow = frame.contentWindow;
+        var canvas = screenCanvas();
+        if (!frameWindow || !canvas) return false;
+
+        clipboardFocusUntil = Date.now() + REMOTE_CLIPBOARD_COPY_INTENT_MS;
+        var keyEvent = {
+          key: 'c',
+          code: 'KeyC',
+          ctrlKey: true,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          bubbles: true,
+          cancelable: true
+        };
+        canvas.dispatchEvent(new frameWindow.KeyboardEvent('keydown', keyEvent));
+        canvas.dispatchEvent(new frameWindow.KeyboardEvent('keyup', keyEvent));
+        return true;
+      }
+
+      function forwardCopyShortcut(event, key) {
+        var frameWindow = frame.contentWindow;
+        var canvas = screenCanvas();
+        if (!frameWindow || !canvas) return;
+
+        clipboardFocusUntil = Date.now() + REMOTE_CLIPBOARD_COPY_INTENT_MS;
+        var keyEvent = {
+          key: event.key,
+          code: event.code || (key === 'x' ? 'KeyX' : 'KeyC'),
+          ctrlKey: event.ctrlKey,
+          metaKey: event.metaKey,
+          altKey: event.altKey,
+          shiftKey: event.shiftKey,
+          bubbles: true,
+          cancelable: true
+        };
+        canvas.dispatchEvent(new frameWindow.KeyboardEvent('keydown', keyEvent));
+        if (!event.metaKey) {
+          canvas.dispatchEvent(new frameWindow.KeyboardEvent('keyup', keyEvent));
+        }
+      }
+
+      function handleClipboardShortcut(event) {
+        if (event.altKey || (!event.ctrlKey && !event.metaKey)) return;
+        var key = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+        if (key !== 'c' && key !== 'x' && key !== 'v') return;
+
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (key === 'v') {
+          report({
+            type: 'screen-frame/paste-request',
+            shiftKey: event.shiftKey
+          });
+        } else {
+          forwardCopyShortcut(event, key);
+        }
+      }
+
       function dispatchKey(type, key, code) {
         var canvas = screenCanvas();
         if (!canvas) return;
@@ -276,6 +439,7 @@
           event.data.type === 'screen-frame/error'
         ) {
           if (event.data.type === 'screen-frame/ready') {
+            installNativeClipboardBridge();
             installSocketProbe();
             installGestureZoom();
           }
@@ -327,9 +491,27 @@
         resetZoom(true);
       };
 
+      window.codexScreenPasteFromDevice = function (text, shiftKey) {
+        pasteTextToHost(text, shiftKey === true);
+      };
+
+      window.codexScreenCopyRemoteSelection = function () {
+        copyRemoteSelection();
+      };
+
       window.addEventListener('resize', function () {
         applyZoom(false);
       });
+
+      window.addEventListener('keydown', handleClipboardShortcut, true);
+      window.addEventListener('paste', function (event) {
+        if (!event.clipboardData) return;
+        var text = event.clipboardData.getData('text/plain');
+        if (!text) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        pasteTextToHost(text, event.shiftKey === true);
+      }, true);
 
       keyboardInput.addEventListener('keydown', function (event) {
         if (composing || !specialKeys[event.key]) return;
@@ -339,6 +521,12 @@
 
       keyboardInput.addEventListener('beforeinput', function (event) {
         if (composing) return;
+        if (event.inputType === 'insertFromPaste') {
+          event.preventDefault();
+          resetKeyboardInput();
+          report({ type: 'screen-frame/paste-request', shiftKey: false });
+          return;
+        }
         if (event.inputType === 'deleteContentBackward' ||
             event.inputType === 'deleteWordBackward') {
           event.preventDefault();
@@ -359,6 +547,12 @@
       });
 
       keyboardInput.addEventListener('input', function (event) {
+        if (event.inputType === 'insertFromPaste') {
+          var pastedText = keyboardInput.value || event.data || '';
+          resetKeyboardInput();
+          if (pastedText) pasteTextToHost(pastedText, false);
+          return;
+        }
         if (composing || event.isComposing) {
           composing = true;
           syncCompositionText(keyboardInput.value || event.data || '');
@@ -369,6 +563,8 @@
         compositionText = '';
         if (text) sendText(text);
       });
+
+      frame.addEventListener('load', installNativeClipboardBridge);
     })();
   </script>
 </body>
