@@ -183,23 +183,11 @@ private fun parseQueuedUserInput(json: JsonObject): QueuedUserInput {
 }
 
 private fun parseQueuedText(text: String): ParsedQueuedText {
-    val normalized = text.trimStart()
-    if (!normalized.startsWith(FILES_MENTIONED_HEADER)) {
-        return ParsedQueuedText(text.trim(), firstFileName = null)
-    }
-    val markerIndex = normalized.indexOf(REQUEST_MARKER, FILES_MENTIONED_HEADER.length)
-    if (markerIndex < 0) return ParsedQueuedText(text.trim(), firstFileName = null)
-
-    val entries = normalized.substring(FILES_MENTIONED_HEADER.length, markerIndex).split("\n\n")
-    var firstFileName: String? = null
-    for (entry in entries) {
-        val match = FILE_HEADER_REGEX.matchEntire(entry)
-            ?: return ParsedQueuedText(text.trim(), firstFileName = null)
-        firstFileName = firstFileName ?: match.groupValues[1]
-    }
+    val parsed = parseFilesMentionedPrompt(text, "queued")
+    if (parsed.files.isEmpty()) return ParsedQueuedText(text.trim(), firstFileName = null)
     return ParsedQueuedText(
-        text = normalized.substring(markerIndex + REQUEST_MARKER.length).trim(),
-        firstFileName = firstFileName,
+        text = parsed.content,
+        firstFileName = parsed.files.firstOrNull()?.name,
     )
 }
 
@@ -207,7 +195,3 @@ private data class ParsedQueuedText(
     val text: String,
     val firstFileName: String?,
 )
-
-private const val FILES_MENTIONED_HEADER = "# Files mentioned by the user:\n\n"
-private const val REQUEST_MARKER = "\n\n## My request for Codex:\n"
-private val FILE_HEADER_REGEX = Regex("^## ([^:\\n]+): (.+)$")

@@ -85,6 +85,10 @@ class CodexRpcClient(
     var platformFamily: String = "unix"
         private set
 
+    @Volatile
+    var codexHome: String = ""
+        private set
+
     val isConnected: Boolean
         get() = opened && socket != null
 
@@ -178,10 +182,15 @@ class CodexRpcClient(
                         })
                     })
                 }
-                platformFamily = initializeResponse.asObjectOrNull()
+                val initialize = initializeResponse.asObjectOrNull()
+                platformFamily = initialize
                     ?.string("platformFamily")
                     ?.takeIf { it.isNotBlank() }
                     ?: "unix"
+                codexHome = initialize
+                    ?.string("codexHome")
+                    ?.trim()
+                    .orEmpty()
                 notify("initialized")
             } catch (error: Exception) {
                 val failedSocket = connectingSocket

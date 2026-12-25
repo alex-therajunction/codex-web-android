@@ -3,6 +3,7 @@ package io.github.alextherajunction.codexweb.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +30,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -93,9 +95,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.alextherajunction.codexweb.AppUiState
+import io.github.alextherajunction.codexweb.FileBrowserUiState
 import io.github.alextherajunction.codexweb.slashCommandSuggestions
 import io.github.alextherajunction.codexweb.protocol.AppServerSnapshot
 import io.github.alextherajunction.codexweb.protocol.ApprovalDecision
+import io.github.alextherajunction.codexweb.protocol.FileAttachment
+import io.github.alextherajunction.codexweb.protocol.FileDownloadTarget
+import io.github.alextherajunction.codexweb.protocol.PendingAttachment
 import io.github.alextherajunction.codexweb.protocol.PendingRequest
 import io.github.alextherajunction.codexweb.protocol.PermissionProfile
 import io.github.alextherajunction.codexweb.protocol.ProjectGroup
@@ -109,6 +115,7 @@ import io.github.alextherajunction.codexweb.ui.components.ChatItemRow
 import io.github.alextherajunction.codexweb.ui.components.ComposerCommandDialog
 import io.github.alextherajunction.codexweb.ui.components.ContextChips
 import io.github.alextherajunction.codexweb.ui.components.DiagnosticsDialog
+import io.github.alextherajunction.codexweb.ui.components.FilesDialog
 import io.github.alextherajunction.codexweb.ui.components.GoalEditDialog
 import io.github.alextherajunction.codexweb.ui.components.GoalSummaryCard
 import io.github.alextherajunction.codexweb.ui.components.NotificationsDialog
@@ -145,6 +152,17 @@ fun MainScreen(
     onReasoningEffortSelected: (String) -> Unit,
     onPermissionSelected: (PermissionProfile, Boolean) -> Unit,
     onComposerChange: (String) -> Unit,
+    attachments: List<PendingAttachment>,
+    addingAttachments: Boolean,
+    fileBrowser: FileBrowserUiState?,
+    downloadingFile: Boolean,
+    onPickAttachments: () -> Unit,
+    onRemoveAttachment: (String) -> Unit,
+    onOpenFiles: () -> Unit,
+    onBrowseFiles: (String) -> Unit,
+    onRefreshFiles: () -> Unit,
+    onCloseFiles: () -> Unit,
+    onDownloadFile: (FileDownloadTarget) -> Unit,
     onSend: () -> Unit,
     onCancelQueuedMessage: (String) -> Unit,
     onOpenTerminal: () -> Unit,
@@ -389,6 +407,14 @@ fun MainScreen(
                                     },
                                 )
                                 DropdownMenuItem(
+                                    text = { Text("Files") },
+                                    leadingIcon = { Icon(Icons.Rounded.Folder, null) },
+                                    onClick = {
+                                        showOverflow = false
+                                        onOpenFiles()
+                                    },
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Server working directory") },
                                     leadingIcon = { Icon(Icons.Rounded.Folder, null) },
                                     onClick = {
@@ -460,6 +486,7 @@ fun MainScreen(
                             .orEmpty(),
                         loadingEarlierTurns = state.loadingEarlierTurns,
                         onLoadEarlierTurns = onLoadEarlierTurns,
+                        onDownloadFile = onDownloadFile,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -484,7 +511,11 @@ fun MainScreen(
                     deletingQueuedSubmissionIds = state.deletingQueuedSubmissionIds,
                     goalPromptMode = state.goalPromptMode,
                     planMode = state.planMode,
+                    attachments = attachments,
+                    addingAttachments = addingAttachments,
                     onValueChange = onComposerChange,
+                    onPickAttachments = onPickAttachments,
+                    onRemoveAttachment = onRemoveAttachment,
                     onGoalPromptCancel = onDismissGoalPrompt,
                     onPlanModeChange = onPlanModeChange,
                     onSend = onSend,
@@ -567,6 +598,16 @@ fun MainScreen(
                 onAnswerUserInput(request, answers)
                 userInputRequest = null
             },
+        )
+    }
+    fileBrowser?.let { browser ->
+        FilesDialog(
+            browser = browser,
+            downloading = downloadingFile,
+            onBrowse = onBrowseFiles,
+            onRefresh = onRefreshFiles,
+            onDownload = onDownloadFile,
+            onDismiss = onCloseFiles,
         )
     }
 }
@@ -1114,6 +1155,7 @@ private fun Conversation(
     hiddenTurnIds: Set<String>,
     loadingEarlierTurns: Boolean,
     onLoadEarlierTurns: () -> Unit,
+    onDownloadFile: (FileDownloadTarget) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
@@ -1186,7 +1228,16 @@ private fun Conversation(
         }
         items(rows, key = { it.key }) { row ->
             when (row) {
-                is ConversationRow.Item -> ChatItemRow(row.item)
+                is ConversationRow.Item -> ChatItemRow(row.item) { attachment: FileAttachment ->
+                    onDownloadFile(
+                        FileDownloadTarget(
+                            name = attachment.name,
+                            mimeType = attachment.mimeType,
+                            filePath = attachment.filePath,
+                            dataBase64 = attachment.dataBase64,
+                        ),
+                    )
+                }
                 is ConversationRow.Error -> TurnErrorCard(row.message)
                 is ConversationRow.Diff -> TurnDiffCard(row.diff)
             }
@@ -1269,7 +1320,11 @@ private fun Composer(
     deletingQueuedSubmissionIds: Set<String>,
     goalPromptMode: Boolean,
     planMode: Boolean,
+    attachments: List<PendingAttachment>,
+    addingAttachments: Boolean,
     onValueChange: (String) -> Unit,
+    onPickAttachments: () -> Unit,
+    onRemoveAttachment: (String) -> Unit,
     onGoalPromptCancel: () -> Unit,
     onPlanModeChange: (Boolean) -> Unit,
     onSend: () -> Unit,
@@ -1335,6 +1390,52 @@ private fun Composer(
                     }
                 }
                 Spacer(Modifier.height(6.dp))
+            }
+            if (attachments.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    attachments.forEach { attachment ->
+                        AssistChip(
+                            onClick = { onRemoveAttachment(attachment.id) },
+                            label = {
+                                Text(
+                                    attachment.name,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.AttachFile,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            trailingIcon = {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Remove ${attachment.name}",
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                labelColor = MaterialTheme.colorScheme.onSurface,
+                                leadingIconContentColor = CodexLime,
+                                trailingIconContentColor = CodexMuted,
+                                containerColor = CodexSurfaceHigh,
+                            ),
+                            border = AssistChipDefaults.assistChipBorder(
+                                enabled = true,
+                                borderColor = CodexOutline,
+                            ),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
             }
             if (goalPromptMode) {
                 AssistChip(
@@ -1433,6 +1534,26 @@ private fun Composer(
                 Spacer(Modifier.height(8.dp))
             }
             Row(verticalAlignment = Alignment.Bottom) {
+                IconButton(
+                    onClick = onPickAttachments,
+                    enabled = !sending && !addingAttachments && !goalPromptMode,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    if (addingAttachments) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = CodexLime,
+                        )
+                    } else {
+                        Icon(
+                            Icons.Rounded.AttachFile,
+                            contentDescription = "Attach files",
+                            tint = if (sending || goalPromptMode) CodexMuted else CodexLime,
+                        )
+                    }
+                }
+                Spacer(Modifier.width(4.dp))
                 OutlinedTextField(
                     value = value,
                     onValueChange = onValueChange,
@@ -1472,7 +1593,7 @@ private fun Composer(
                             ) {
                                 Icon(Icons.Rounded.Stop, contentDescription = "Stop turn")
                             }
-                            if (value.isNotBlank()) {
+                            if (value.isNotBlank() || attachments.isNotEmpty()) {
                                 Spacer(Modifier.width(8.dp))
                                 if (sending) {
                                     Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
@@ -1485,6 +1606,7 @@ private fun Composer(
                                 } else {
                                     FilledIconButton(
                                         onClick = onSend,
+                                        enabled = !addingAttachments,
                                         modifier = Modifier.size(48.dp),
                                         colors = IconButtonDefaults.filledIconButtonColors(
                                             containerColor = CodexLime,
@@ -1509,7 +1631,7 @@ private fun Composer(
                     else -> {
                         FilledIconButton(
                             onClick = onSend,
-                            enabled = value.isNotBlank(),
+                            enabled = !addingAttachments && (value.isNotBlank() || attachments.isNotEmpty()),
                             modifier = Modifier.size(48.dp),
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = CodexLime,

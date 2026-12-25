@@ -128,6 +128,7 @@ class AppServerRepository(
                 it.copy(
                     connection = "connected",
                     platformFamily = rpc.platformFamily,
+                    codexHome = rpc.codexHome,
                     deploymentUrl = session.deploymentUrl,
                     bridgeUrl = redactUrl(session.bridgeUrl),
                     userEmail = session.user.email,
@@ -201,6 +202,7 @@ class AppServerRepository(
                 },
                 defaultPermissionProfile = effectivePermissionConfig.defaultProfile,
                 platformFamily = rpc.platformFamily,
+                codexHome = rpc.codexHome,
                 codexAccount = account.first,
                 requiresOpenaiAuth = account.second,
                 threads = threads,
@@ -346,6 +348,79 @@ class AppServerRepository(
 
     suspend fun readDirectories(path: String): List<ServerDirectory> =
         readDirectory(path).directories
+
+    suspend fun readFile(path: String): ServerFileContent {
+        val normalizedInput = normalizeProjectPath(path)
+        require(normalizedInput.isNotBlank()) { "File path cannot be blank" }
+        val basePath = _state.value.selectedThread?.cwd
+            ?.takeIf { it.isNotBlank() }
+            ?: _state.value.workspaceCwd
+        val serverPath = if (isAbsoluteServerPath(normalizedInput)) {
+            normalizedInput
+        } else if (basePath.isNotBlank()) {
+            joinServerPath(basePath, normalizedInput)
+        } else {
+            throw IllegalArgumentException("Relative file path requires a working directory")
+        }
+        val response = rpc.request("fs/readFile", buildJsonObject {
+            put("path", serverPath)
+        })
+        return parseServerFileContent(serverPath, response)
+    }
+
+    suspend fun writeFile(path: String, dataBase64: String) {
+        val normalizedPath = normalizeProjectPath(path)
+        require(normalizedPath.isNotBlank() && isAbsoluteServerPath(normalizedPath)) {
+            "Server file path must be absolute"
+        }
+        rpc.request("fs/writeFile", buildJsonObject {
+            put("path", normalizedPath)
+            put("dataBase64", dataBase64)
+        })
+    }
+
+    suspend fun persistAttachments(
+        attachments: List<PendingAttachment>,
+        createId: () -> String = { UUID.randomUUID().toString() },
+    ): List<FileAttachment> {
+        if (attachments.isEmpty()) return emptyList()
+        val codexHome = _state.value.codexHome.ifBlank { rpc.codexHome }.trim()
+        if (codexHome.isBlank()) {
+            throw RpcException("app-server did not report CODEX_HOME; uploads are unavailable")
+        }
+        val platformFamily = _state.value.platformFamily
+        return attachments.map { attachment ->
+            val attachmentId = createId()
+            val directory = attachmentDirectoryPath(codexHome, platformFamily, attachmentId)
+            val displayName = safeAttachmentFileName(attachment.name)
+            val filePath = attachmentFilePath(codexHome, platformFamily, attachmentId, displayName)
+            try {
+                rpc.request("fs/createDirectory", buildJsonObject {
+                    put("path", directory)
+                    put("recursive", true)
+                })
+                rpc.request("fs/writeFile", buildJsonObject {
+                    put("path", filePath)
+                    put("dataBase64", attachment.dataBase64)
+                })
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                throw RpcException(
+                    "Could not save attachment ${attachment.name}: " +
+                        (error.message ?: "upload failed"),
+                )
+            }
+            FileAttachment(
+                id = attachment.id,
+                name = displayName,
+                mimeType = attachment.mimeType,
+                filePath = filePath,
+                dataBase64 = attachment.dataBase64,
+                size = attachment.size,
+            )
+        }
+    }
 
     suspend fun createDirectory(path: String, recursive: Boolean = true) {
         val normalizedPath = normalizeProjectPath(path)
@@ -589,10 +664,12 @@ class AppServerRepository(
         effort: String?,
         mode: String = "default",
         targetThreadId: String? = null,
+        attachments: List<PendingAttachment> = emptyList(),
     ) {
         val message = text.trim()
-        if (message.isEmpty()) return
+        if (message.isEmpty() && attachments.isEmpty()) return
         sendMutex.withLock {
+            val persistedAttachments = persistAttachments(attachments)
             val current = _state.value
             val permissionProfile = current.selectedPermissionProfile
             val threadId = targetThreadId ?: current.selectedThreadId
@@ -605,13 +682,15 @@ class AppServerRepository(
                 }
             }
 
+            val inputText = buildFilesMentionedPrompt(message, persistedAttachments)
+
             val params = buildJsonObject {
                 put("threadId", threadId)
                 put("clientUserMessageId", UUID.randomUUID().toString())
                 putJsonArray("input") {
                     add(buildJsonObject {
                         put("type", "text")
-                        put("text", message)
+                        put("text", inputText)
                         put("text_elements", buildJsonArray { })
                     })
                 }
@@ -645,10 +724,14 @@ class AppServerRepository(
     suspend fun enqueueThreadMessage(
         threadId: String,
         text: String,
+        attachments: List<PendingAttachment> = emptyList(),
     ): QueuedSubmission {
         val message = text.trim()
-        if (message.isEmpty()) throw RpcException("Message cannot be empty")
+        if (message.isEmpty() && attachments.isEmpty()) throw RpcException("Message cannot be empty")
+        val persistedAttachments = persistAttachments(attachments)
         ensureThreadResumed(threadId)
+
+        val inputText = buildFilesMentionedPrompt(message, persistedAttachments)
 
         val clientUserMessageId = UUID.randomUUID().toString()
         val response = rpc.request(
@@ -659,7 +742,7 @@ class AppServerRepository(
                 putJsonArray("input") {
                     add(buildJsonObject {
                         put("type", "text")
-                        put("text", message)
+                        put("text", inputText)
                         put("text_elements", buildJsonArray { })
                     })
                 }

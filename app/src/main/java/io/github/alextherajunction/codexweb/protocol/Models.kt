@@ -249,6 +249,7 @@ data class ChatItem(
     val isStreaming: Boolean = false,
     val terminalInput: String = "",
     val clientId: String? = null,
+    val attachments: List<FileAttachment> = emptyList(),
 )
 
 data class TurnPage(
@@ -361,6 +362,7 @@ data class AppServerSnapshot(
     val codexAccount: String = "",
     val requiresOpenaiAuth: Boolean = false,
     val homeDirectory: String = "",
+    val codexHome: String = "",
     val workspaceCwd: String = "",
     val platformFamily: String = "unix",
     val models: List<ModelOption> = emptyList(),
@@ -424,18 +426,72 @@ internal fun parseChatItem(json: JsonObject): ChatItem {
 
     return when (type) {
         "userMessage" -> {
-            val text = json.array("content")?.mapNotNull { content ->
-                val obj = content as? JsonObject ?: return@mapNotNull null
+            val rawContent = json.array("content").orEmpty()
+            val textBlocks = rawContent.mapNotNull { raw ->
+                val obj = raw as? JsonObject ?: return@mapNotNull null
                 when (obj.string("type")) {
                     "text" -> obj.string("text")
-                    "image", "localImage" -> "[image]"
                     "skill" -> "[skill: ${obj.string("name").orEmpty()}]"
                     "mention" -> "[file: ${obj.string("name").orEmpty()}]"
                     else -> null
                 }
-            }.orEmpty().joinToString("\n")
-            item(text = text).copy(
+            }
+            val parsedPrompt = parseFilesMentionedPrompt(textBlocks.joinToString("\n"), id)
+            val attachments = parsedPrompt.files.toMutableList()
+            var imageSequence = 0
+            rawContent.forEach { raw ->
+                val obj = raw as? JsonObject ?: return@forEach
+                when (obj.string("type")) {
+                    "image" -> {
+                        val dataUrl = obj.string("url").orEmpty()
+                        val match = Regex(
+                            "^data:([^;,]+);base64,([\\s\\S]*)$",
+                            RegexOption.IGNORE_CASE,
+                        ).matchEntire(dataUrl)
+                        val mimeType = match?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
+                            ?: "image/*"
+                        val dataBase64 = match?.groupValues?.get(2).orEmpty()
+                        val existing = attachments.firstOrNull {
+                            it.mimeType.startsWith("image/") &&
+                                it.dataBase64 == null
+                        }
+                        if (existing != null) {
+                            val index = attachments.indexOf(existing)
+                            attachments[index] = existing.copy(
+                                mimeType = mimeType,
+                                dataBase64 = dataBase64,
+                                size = base64DecodedSize(dataBase64),
+                            )
+                        } else {
+                            attachments += FileAttachment(
+                                id = "$id-image-$imageSequence",
+                                name = "image-${imageSequence + 1}.${extensionForMimeType(mimeType)}",
+                                mimeType = mimeType,
+                                dataBase64 = dataBase64,
+                                size = base64DecodedSize(dataBase64),
+                            )
+                        }
+                        imageSequence += 1
+                    }
+                    "localImage" -> {
+                        val path = obj.string("path").orEmpty()
+                        val name = path.substringAfterLast('/').substringAfterLast('\\')
+                            .ifBlank { "image-${imageSequence + 1}" }
+                        if (attachments.none { it.filePath == path }) {
+                            attachments += FileAttachment(
+                                id = "$id-image-$imageSequence",
+                                name = name,
+                                mimeType = mimeTypeForFileName(name),
+                                filePath = path,
+                            )
+                        }
+                        imageSequence += 1
+                    }
+                }
+            }
+            item(text = parsedPrompt.content).copy(
                 clientId = json.string("clientId")?.takeIf { it.isNotBlank() },
+                attachments = attachments,
             )
         }
         "agentMessage" -> item(text = json.string("text").orEmpty())

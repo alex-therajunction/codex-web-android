@@ -1,5 +1,7 @@
 package io.github.alextherajunction.codexweb.ui
 
+import android.app.Activity
+import android.content.Intent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -15,11 +17,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import io.github.alextherajunction.codexweb.AppPhase
 import io.github.alextherajunction.codexweb.AppUiState
 import io.github.alextherajunction.codexweb.CodexWebViewModel
 import io.github.alextherajunction.codexweb.protocol.ApprovalDecision
 import io.github.alextherajunction.codexweb.protocol.PendingRequest
+import io.github.alextherajunction.codexweb.protocol.safeAttachmentFileName
 import io.github.alextherajunction.codexweb.ui.screens.AuthWebViewScreen
 import io.github.alextherajunction.codexweb.ui.screens.MainScreen
 import io.github.alextherajunction.codexweb.ui.screens.ScreenShareScreen
@@ -31,11 +36,32 @@ import io.github.alextherajunction.codexweb.ui.theme.CodexInk
 fun CodexWebApp(viewModel: CodexWebViewModel) {
     val state by viewModel.state.collectAsState()
     val snackbar = remember { SnackbarHostState() }
+    val attachmentPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        viewModel.addAttachments(uris)
+    }
+    val saveDocument = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val uri = result.data?.data
+        if (result.resultCode == Activity.RESULT_OK && uri != null) {
+            viewModel.savePendingDownload(uri)
+        } else {
+            viewModel.cancelPendingDownload()
+        }
+    }
 
     LaunchedEffect(state.error) {
         state.error?.let {
             snackbar.showSnackbar(it)
             viewModel.dismissError()
+        }
+    }
+    LaunchedEffect(state.statusMessage) {
+        state.statusMessage?.let {
+            snackbar.showSnackbar(it)
+            viewModel.dismissStatusMessage()
         }
     }
 
@@ -91,6 +117,30 @@ fun CodexWebApp(viewModel: CodexWebViewModel) {
                     viewModel.updatePermissionProfile(profile, rememberForFutureSessions)
                 },
                 onComposerChange = viewModel::updateComposer,
+                attachments = state.composerAttachments,
+                addingAttachments = state.addingAttachments,
+                fileBrowser = state.fileBrowser,
+                downloadingFile = state.downloadingFile,
+                onPickAttachments = { attachmentPicker.launch(arrayOf("*/*")) },
+                onRemoveAttachment = viewModel::removeComposerAttachment,
+                onOpenFiles = viewModel::openFiles,
+                onBrowseFiles = viewModel::browseFiles,
+                onRefreshFiles = viewModel::refreshFiles,
+                onCloseFiles = viewModel::closeFiles,
+                onDownloadFile = { target ->
+                    viewModel.prepareDownload(target)
+                    val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = target.mimeType.takeIf { it.isNotBlank() && !it.endsWith("/*") }
+                            ?: "application/octet-stream"
+                        putExtra(Intent.EXTRA_TITLE, safeAttachmentFileName(target.name))
+                        addFlags(
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                        )
+                    }
+                    saveDocument.launch(intent)
+                },
                 onSend = viewModel::sendMessage,
                 onCancelQueuedMessage = viewModel::cancelQueuedMessage,
                 onOpenTerminal = viewModel::openTerminal,

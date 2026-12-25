@@ -16,6 +16,8 @@ The app does not embed the main Codex Web application UI. It uses a WebView for 
 - Project-aware new chat: choose a recent project or browse the server directory tree through `fs/readDirectory`; the selected path is persisted and sent as `cwd` to `thread/start` and `turn/start`.
 - Standalone interactive PTY terminal from **More → Terminal**, backed by the same `process/spawn` session as the Codex Web sidebar terminal, with streamed ANSI output, live PTY resize, soft-keyboard input, restart, and close cleanup.
 - Full-screen host desktop sharing from **More → Screen share**, using the deployment's `/workspace/screen` noVNC client with pointer control, on-screen and hardware-keyboard input that overlays the desktop without resizing it, two-way Android clipboard sharing, local pinch-to-zoom and panning, live resolution reporting, exclusive-session detection, explicit takeover, reconnect, and close cleanup.
+- Upload files from the Android document picker through the composer paperclip. Android persists uploads to the server's `$CODEX_HOME/attachments/<UUID>/<name>` with app-server `fs/createDirectory` and `fs/writeFile`, sends the official files-mentioned prompt envelope, and restores attachment chips from thread history.
+- Browse server folders and download arbitrary server files from **More → Files**, backed by `fs/readDirectory` and `fs/readFile`. Downloading from the file browser or a message attachment uses Android's system save picker and preserves the original filename without broad storage permissions.
 - Streaming assistant text from `item/agentMessage/delta`.
 - Failed Turn errors render immediately after that Turn rather than at the end of the conversation.
 - Native command, file-change, reasoning, plan, tool, and unknown-item rendering.
@@ -148,6 +150,7 @@ or run **Actions → Build and publish Android APK → Run workflow**.
 - Screen-share clipboard text crosses the existing authenticated screen-frame channel only during an active session. Remote clipboard updates follow Codex Web's interaction and copy-intent gate before writing Android's clipboard; device text is sent to the host only after an explicit paste action or shortcut.
 - SSL certificate errors are not bypassed. Use a trusted certificate for HTTPS deployments.
 - The app does not modify `codex-core`; it uses the standard Codex Web bridge.
+- File uploads are written only through the connected app-server's `fs/*` RPCs; Android never exposes its local document URI to the server. Downloads use the system document destination URI and decode the app-server Base64 payload on the device.
 - The default permission profile asks before sandbox escapes, network access, or protected file changes. Auto Approval delegates review to the app-server's risk reviewer, and Full Access disables approval prompts for the selected thread after an explicit warning.
 - MCP elicitation forms are not implemented in the native UI; the request is surfaced and can be cancelled. Command/file/permission approvals and Codex user-input questions have native UI.
 
@@ -155,7 +158,10 @@ or run **Actions → Build and publish Android APK → Run workflow**.
 
 - `app/src/main/java/.../data/`: deployment URL validation, authenticated HTTP discovery, preferences.
 - `app/src/main/java/.../protocol/`: JSON-RPC transport, app-server models/reducer, request responses.
+- `app/src/main/java/.../protocol/FileAttachments.kt`: attachment envelope construction/parsing, Base64 helpers, filename sanitization, and server attachment paths.
 - `app/src/main/java/.../protocol/ThreadQueue.kt`: `thread/queue/*` parsing, pagination, display labels, and per-thread queue state helpers.
+- `app/src/main/java/.../data/LocalDocuments.kt`: Android document-provider reads and destination writes for uploads and downloads.
+- `app/src/main/java/.../ui/components/FilesDialog.kt`: native server file browser and download actions.
 - `app/src/main/java/.../push/`: UnifiedPush registration, bridge subscription requests, payload validation, and notification rendering.
 - `app/src/main/java/.../ui/`: Compose screens, chat rendering, approval and diagnostics surfaces.
 - `app/src/main/res/raw/screen_share_host.html`: same-origin host wrapper that embeds `/workspace/screen`, relays the screen-frame protocol, and preserves takeover close codes.

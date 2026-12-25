@@ -17,10 +17,18 @@ data class ServerDirectory(
     val path: String,
 )
 
+data class ServerFileEntry(
+    val name: String,
+    val path: String,
+    val isDirectory: Boolean,
+    val isFile: Boolean,
+)
+
 data class ServerDirectoryListing(
     val path: String,
     val directories: List<ServerDirectory>,
     val entryNames: List<String>,
+    val entries: List<ServerFileEntry> = emptyList(),
 )
 
 enum class ServerDirectoryNameError {
@@ -151,18 +159,30 @@ internal fun parseServerDirectoryListing(parentPath: String, response: JsonEleme
     val entries = response.asObjectOrNull()?.array("entries")
         ?.mapNotNull { it.asObjectOrNull() }
         .orEmpty()
-    val directories = entries
-        .filter { it.boolean("isDirectory") == true }
+    val parsedEntries = entries
         .mapNotNull { entry ->
             val name = entry.string("fileName")?.trim().orEmpty()
-            if (name.isBlank()) null else ServerDirectory(name, joinServerPath(parent, name))
+            if (name.isBlank()) return@mapNotNull null
+            ServerFileEntry(
+                name = name,
+                path = joinServerPath(parent, name),
+                isDirectory = entry.boolean("isDirectory") == true,
+                isFile = entry.boolean("isFile") == true,
+            )
         }
+        .filter { it.isDirectory || it.isFile }
         .distinctBy { it.path }
-        .sortedBy { it.name.lowercase() }
+        .sortedWith(
+            compareByDescending<ServerFileEntry> { it.isDirectory }
+                .thenBy { it.name.lowercase() },
+        )
+    val directories = parsedEntries
+        .filter { it.isDirectory }
+        .map { ServerDirectory(it.name, it.path) }
     val entryNames = entries
         .mapNotNull { entry -> entry.string("fileName")?.takeIf { it.isNotBlank() } }
         .distinct()
-    return ServerDirectoryListing(parent, directories, entryNames)
+    return ServerDirectoryListing(parent, directories, entryNames, parsedEntries)
 }
 
 internal fun parseServerDirectories(parentPath: String, response: JsonElement): List<ServerDirectory> {

@@ -3,6 +3,7 @@ package io.github.alextherajunction.codexweb.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,7 +21,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -56,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.alextherajunction.codexweb.protocol.ApprovalDecision
 import io.github.alextherajunction.codexweb.protocol.ChatItem
+import io.github.alextherajunction.codexweb.protocol.FileAttachment
 import io.github.alextherajunction.codexweb.protocol.GoalInfo
 import io.github.alextherajunction.codexweb.protocol.PendingRequest
 import io.github.alextherajunction.codexweb.protocol.PendingRequestKind
@@ -68,11 +72,15 @@ import io.github.alextherajunction.codexweb.ui.theme.CodexLimeSoft
 import io.github.alextherajunction.codexweb.ui.theme.CodexMuted
 import io.github.alextherajunction.codexweb.ui.theme.CodexOutline
 import io.github.alextherajunction.codexweb.ui.theme.CodexSurface
+import java.util.Locale
 
 @Composable
-fun ChatItemRow(item: ChatItem) {
+fun ChatItemRow(
+    item: ChatItem,
+    onDownloadAttachment: (FileAttachment) -> Unit = {},
+) {
     when (item.kind) {
-        "userMessage" -> UserMessage(item.text)
+        "userMessage" -> UserMessage(item.text, item.attachments, onDownloadAttachment)
         "agentMessage" -> AgentMessage(item)
         "reasoning" -> ExpandableToolCard(
             icon = Icons.Rounded.Tune,
@@ -145,7 +153,11 @@ fun ChatItemRow(item: ChatItem) {
 }
 
 @Composable
-fun UserMessage(text: String) {
+fun UserMessage(
+    text: String,
+    attachments: List<FileAttachment> = emptyList(),
+    onDownloadAttachment: (FileAttachment) -> Unit = {},
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.End,
@@ -156,16 +168,89 @@ fun UserMessage(text: String) {
             color = CodexLimeSoft,
             border = BorderStroke(1.dp, CodexLime.copy(alpha = 0.22f)),
         ) {
-            SelectionContainer {
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (text.isNotBlank()) {
+                    SelectionContainer {
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                attachments.forEach { attachment ->
+                    MessageAttachmentChip(
+                        attachment = attachment,
+                        onClick = { onDownloadAttachment(attachment) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageAttachmentChip(
+    attachment: FileAttachment,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = attachment.canDownload, onClick = onClick),
+        color = CodexSurface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, CodexOutline),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.AutoMirrored.Rounded.InsertDriveFile,
+                contentDescription = null,
+                tint = CodexLime,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
                 Text(
-                    text = text,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
-                    style = MaterialTheme.typography.bodyLarge,
+                    attachment.name,
+                    style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    when {
+                        attachment.size > 0 -> formatAttachmentSize(attachment.size)
+                        attachment.canDownload -> "Tap to download"
+                        else -> "Saved on the server"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = CodexMuted,
+                    maxLines = 1,
+                )
+            }
+            if (attachment.canDownload) {
+                Icon(
+                    Icons.Rounded.Download,
+                    contentDescription = "Download ${attachment.name}",
+                    tint = CodexMuted,
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }
     }
+}
+
+private fun formatAttachmentSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> "${bytes / 1024L} KB"
+    else -> "$bytes B"
 }
 
 @Composable

@@ -123,6 +123,29 @@ class ProjectsTest {
     }
 
     @Test
+    fun `fs readDirectory response also exposes browsable files sorted after directories`() {
+        val listing = parseServerDirectoryListing(
+            parentPath = "/home/test",
+            response = json.parseToJsonElement(
+                """
+                    {"entries":[
+                      {"fileName":"README.md","isDirectory":false,"isFile":true},
+                      {"fileName":"work","isDirectory":true,"isFile":false},
+                      {"fileName":"data.csv","isDirectory":false,"isFile":true},
+                      {"fileName":"link","isDirectory":false,"isFile":false}
+                    ]}
+                """,
+            ),
+        )
+
+        assertEquals(listOf("work", "data.csv", "README.md"), listing.entries.map { it.name })
+        assertTrue(listing.entries.first().isDirectory)
+        assertEquals("data.csv", listing.entries[1].name)
+        assertTrue(listing.entries[1].isFile)
+        assertEquals("/home/test/data.csv", listing.entries[1].path)
+    }
+
+    @Test
     fun `directory name lookup matches platform case sensitivity`() {
         assertTrue(directoryContainsName("""C:\work""", listOf("Codex"), "codex"))
         assertFalse(directoryContainsName("/work", listOf("codex"), "Codex"))

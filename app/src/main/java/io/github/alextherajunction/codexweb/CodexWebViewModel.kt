@@ -2,6 +2,7 @@ package io.github.alextherajunction.codexweb
 
 import android.app.Application
 import android.content.Intent
+import android.net.Uri
 import android.os.Looper
 import android.webkit.CookieManager
 import androidx.compose.ui.graphics.Color
@@ -19,19 +20,26 @@ import io.github.alextherajunction.codexweb.data.buildScreenShareWebSocketUrl
 import io.github.alextherajunction.codexweb.data.hasWebAuthSessionCookie
 import io.github.alextherajunction.codexweb.data.normalizeDeploymentUrl
 import io.github.alextherajunction.codexweb.data.parseScreenShareFrameMessage
+import io.github.alextherajunction.codexweb.data.readLocalDocument
+import io.github.alextherajunction.codexweb.data.writeLocalDocument
 import io.github.alextherajunction.codexweb.protocol.AppServerRepository
 import io.github.alextherajunction.codexweb.protocol.AppServerSnapshot
 import io.github.alextherajunction.codexweb.protocol.ApprovalDecision
+import io.github.alextherajunction.codexweb.protocol.FileDownloadTarget
 import io.github.alextherajunction.codexweb.protocol.McpServerSummary
 import io.github.alextherajunction.codexweb.protocol.MemorySettings
 import io.github.alextherajunction.codexweb.protocol.PendingRequest
+import io.github.alextherajunction.codexweb.protocol.PendingAttachment
 import io.github.alextherajunction.codexweb.protocol.PermissionProfile
 import io.github.alextherajunction.codexweb.protocol.RateLimitSummary
 import io.github.alextherajunction.codexweb.protocol.RpcException
 import io.github.alextherajunction.codexweb.protocol.ServerDirectory
+import io.github.alextherajunction.codexweb.protocol.ServerFileEntry
 import io.github.alextherajunction.codexweb.protocol.TerminalProcessEvent
 import io.github.alextherajunction.codexweb.protocol.TerminalSize
+import io.github.alextherajunction.codexweb.protocol.decodeBase64
 import io.github.alextherajunction.codexweb.protocol.directoryContainsName
+import io.github.alextherajunction.codexweb.protocol.encodeBase64
 import io.github.alextherajunction.codexweb.protocol.isAbsoluteServerPath
 import io.github.alextherajunction.codexweb.protocol.normalizeProjectPath
 import io.github.alextherajunction.codexweb.protocol.projectDisplayName
@@ -55,6 +63,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import org.connectbot.terminal.TerminalEmulator
 import org.connectbot.terminal.TerminalEmulatorFactory
@@ -75,6 +84,8 @@ data class AppUiState(
     val composerText: String = "",
     val composerDraftKey: String = NEW_CHAT_COMPOSER_DRAFT_KEY,
     val composerDrafts: Map<String, String> = emptyMap(),
+    val composerAttachmentsByKey: Map<String, List<PendingAttachment>> = emptyMap(),
+    val addingAttachments: Boolean = false,
     val deletingQueuedSubmissionIds: Set<String> = emptySet(),
     val hiddenTurnIdsByThread: Map<String, Set<String>> = emptyMap(),
     val sending: Boolean = false,
@@ -87,6 +98,10 @@ data class AppUiState(
     val projectBrowserDirectories: List<ServerDirectory> = emptyList(),
     val projectBrowserLoading: Boolean = false,
     val projectBrowserError: String? = null,
+    val fileBrowser: FileBrowserUiState? = null,
+    val pendingDownload: FileDownloadTarget? = null,
+    val downloadingFile: Boolean = false,
+    val statusMessage: String? = null,
     val goalEditorOpen: Boolean = false,
     val goalPromptMode: Boolean = false,
     val planMode: Boolean = false,
@@ -103,6 +118,16 @@ data class AppUiState(
     val terminal: TerminalUiState? = null,
     val screenShare: ScreenShareUiState? = null,
     val snapshot: AppServerSnapshot = AppServerSnapshot(),
+) {
+    val composerAttachments: List<PendingAttachment>
+        get() = composerAttachmentsByKey[composerDraftKey].orEmpty()
+}
+
+data class FileBrowserUiState(
+    val path: String,
+    val entries: List<ServerFileEntry> = emptyList(),
+    val loading: Boolean = false,
+    val error: String? = null,
 )
 
 enum class TerminalStatus {
@@ -187,6 +212,9 @@ internal fun ScreenShareUiState.reduceFrameMessage(
 }
 
 private const val MAX_TERMINAL_INPUT_BUFFER = 64 * 1024
+private const val MAX_LOCAL_ATTACHMENT_BYTES = 20L * 1024L * 1024L
+private const val MAX_TOTAL_ATTACHMENT_BYTES = 25L * 1024L * 1024L
+private const val MAX_COMPOSER_ATTACHMENTS = 10
 private val TERMINAL_BACKGROUND = Color(0xFF10120E)
 private val TERMINAL_FOREGROUND = Color(0xFFF0F3EA)
 private val TERMINAL_ANSI_COLORS = intArrayOf(
@@ -235,6 +263,7 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
     private var reconnectJob: Job? = null
     private var screenShareJob: Job? = null
     private var projectBrowseJob: Job? = null
+    private var fileBrowseJob: Job? = null
     private var deploymentSession: DeploymentSession? = null
     private var connecting = false
     private var checkingLoginCookie = false
@@ -276,6 +305,83 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
 
     fun updateComposer(value: String) {
         _state.update { it.withComposerDraft(value) }
+    }
+
+    fun addAttachments(uris: List<Uri>) {
+        if (uris.isEmpty() || _state.value.addingAttachments) return
+        val current = _state.value
+        val draftKey = current.composerDraftKey
+        val existingCount = current.composerAttachmentsByKey[draftKey].orEmpty().size
+        if (existingCount + uris.size > MAX_COMPOSER_ATTACHMENTS) {
+            _state.update {
+                it.copy(error = "You can attach up to $MAX_COMPOSER_ATTACHMENTS files to a message.")
+            }
+            return
+        }
+        _state.update { it.copy(addingAttachments = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val resolver = getApplication<Application>().contentResolver
+                val attachments = withContext(Dispatchers.IO) {
+                    var totalBytes = current.composerAttachmentsByKey[draftKey]
+                        .orEmpty()
+                        .sumOf { it.size }
+                    uris.map { uri ->
+                        val remainingTotal = MAX_TOTAL_ATTACHMENT_BYTES - totalBytes
+                        if (remainingTotal <= 0L) {
+                            throw IllegalArgumentException(
+                                "Attachments can total at most ${MAX_TOTAL_ATTACHMENT_BYTES / (1024 * 1024)} MB",
+                            )
+                        }
+                        val document = resolver.readLocalDocument(
+                            uri,
+                            minOf(MAX_LOCAL_ATTACHMENT_BYTES, remainingTotal),
+                        )
+                        totalBytes += document.bytes.size
+                        PendingAttachment(
+                            id = UUID.randomUUID().toString(),
+                            name = document.name,
+                            mimeType = document.mimeType,
+                            size = document.bytes.size.toLong(),
+                            dataBase64 = encodeBase64(document.bytes),
+                        )
+                    }
+                }
+                _state.update { state ->
+                    val existing = state.composerAttachmentsByKey[draftKey].orEmpty()
+                    val available = (MAX_COMPOSER_ATTACHMENTS - existing.size).coerceAtLeast(0)
+                    val accepted = attachments.take(available)
+                    val updated = if (accepted.isEmpty()) {
+                        state.composerAttachmentsByKey
+                    } else {
+                        state.composerAttachmentsByKey + (draftKey to (existing + accepted))
+                    }
+                    state.copy(
+                        composerAttachmentsByKey = updated,
+                        addingAttachments = false,
+                        error = if (accepted.size < attachments.size) {
+                            "Some files were not attached because the message limit is $MAX_COMPOSER_ATTACHMENTS."
+                        } else {
+                            state.error
+                        },
+                    )
+                }
+            } catch (error: CancellationException) {
+                _state.update { it.copy(addingAttachments = false) }
+                throw error
+            } catch (error: Exception) {
+                _state.update {
+                    it.copy(
+                        addingAttachments = false,
+                        error = "Could not attach file: ${friendlyMessage(error)}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun removeComposerAttachment(attachmentId: String) {
+        _state.update { it.removeComposerAttachment(attachmentId) }
     }
 
     fun handleNotificationIntent(intent: Intent?) {
@@ -986,6 +1092,161 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun openFiles() {
+        if (_state.value.phase != AppPhase.READY) {
+            _state.update { it.copy(error = "Connect to Codex Web before browsing server files") }
+            return
+        }
+        val repository = repository ?: return
+        val snapshot = _state.value.snapshot
+        val rawInitialPath = listOf(
+            snapshot.selectedThread?.cwd.orEmpty(),
+            _state.value.cwdInput,
+            snapshot.workspaceCwd,
+            snapshot.homeDirectory,
+        ).firstOrNull { it.isNotBlank() }.orEmpty()
+        val initialPath = normalizeProjectPath(rawInitialPath).ifBlank { "/" }
+        loadFileDirectory(repository, initialPath)
+    }
+
+    fun browseFiles(path: String) {
+        val repository = repository ?: return
+        val normalized = normalizeProjectPath(path)
+        if (normalized.isBlank() || !isAbsoluteServerPath(normalized)) return
+        loadFileDirectory(repository, normalized)
+    }
+
+    fun refreshFiles() {
+        _state.value.fileBrowser?.path?.takeIf { it.isNotBlank() }?.let(::browseFiles)
+    }
+
+    fun closeFiles() {
+        fileBrowseJob?.cancel()
+        fileBrowseJob = null
+        _state.update { it.copy(fileBrowser = null) }
+    }
+
+    private fun loadFileDirectory(repository: AppServerRepository, path: String) {
+        _state.update {
+            val previous = it.fileBrowser
+            it.copy(
+                fileBrowser = FileBrowserUiState(
+                    path = path,
+                    entries = previous?.entries?.takeIf { previous.path == path }.orEmpty(),
+                    loading = true,
+                ),
+                error = null,
+            )
+        }
+        fileBrowseJob?.cancel()
+        fileBrowseJob = viewModelScope.launch {
+            try {
+                val listing = repository.readDirectory(path)
+                _state.update { state ->
+                    if (state.fileBrowser?.path != path) {
+                        state
+                    } else {
+                        state.copy(
+                            fileBrowser = state.fileBrowser.copy(
+                                entries = listing.entries,
+                                loading = false,
+                                error = null,
+                            ),
+                        )
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.update { state ->
+                    if (state.fileBrowser?.path != path) {
+                        state
+                    } else {
+                        state.copy(
+                            fileBrowser = state.fileBrowser.copy(
+                                loading = false,
+                                error = friendlyMessage(error),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun prepareDownload(target: FileDownloadTarget) {
+        if (target.filePath.isBlank() && target.dataBase64.isNullOrEmpty()) {
+            _state.update { it.copy(error = "This file has no downloadable data") }
+            return
+        }
+        _state.update { it.copy(pendingDownload = target, error = null) }
+    }
+
+    fun cancelPendingDownload() {
+        _state.update { it.copy(pendingDownload = null) }
+    }
+
+    fun savePendingDownload(destination: Uri) {
+        val target = _state.value.pendingDownload ?: return
+        val repository = repository
+        if (target.filePath.isNotBlank() && repository == null) {
+            _state.update {
+                it.copy(
+                    pendingDownload = null,
+                    error = "Connect to Codex Web before downloading server files",
+                )
+            }
+            return
+        }
+        _state.update {
+            it.copy(
+                pendingDownload = null,
+                downloadingFile = true,
+                error = null,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val encoded = if (target.filePath.isNotBlank()) {
+                    try {
+                        repository!!.readFile(target.filePath).dataBase64
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        target.dataBase64?.takeIf { it.isNotEmpty() } ?: throw error
+                    }
+                } else {
+                    target.dataBase64.orEmpty()
+                }
+                withContext(Dispatchers.IO) {
+                    val bytes = decodeBase64(encoded)
+                    getApplication<Application>().contentResolver
+                        .writeLocalDocument(destination, bytes)
+                }
+                _state.update {
+                    it.copy(
+                        downloadingFile = false,
+                        statusMessage = "Saved ${target.name}",
+                    )
+                }
+            } catch (error: CancellationException) {
+                _state.update { it.copy(downloadingFile = false) }
+                throw error
+            } catch (error: Exception) {
+                _state.update {
+                    it.copy(
+                        downloadingFile = false,
+                        error = "Could not download file: ${friendlyMessage(error)}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissStatusMessage() {
+        _state.update { it.copy(statusMessage = null) }
+    }
+
     fun loadEarlierTurns() {
         val repo = repository ?: return
         val threadId = _state.value.snapshot.selectedThreadId ?: return
@@ -1008,14 +1269,15 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
         val submittedDraft = current.composerText
         val originDraftKey = current.composerDraftKey
         val text = submittedDraft.trim()
-        if (text.isEmpty() || _state.value.sending) return
+        val attachments = current.composerAttachments
+        if ((text.isEmpty() && attachments.isEmpty()) || _state.value.sending) return
         val snapshot = current.snapshot
         if (snapshot.connection != "connected") {
             _state.update { it.copy(error = "Connection lost. Reconnecting to app-server…") }
             return
         }
-        val isGoalPrompt = current.goalPromptMode
-        val command = if (isGoalPrompt) null else parseComposerCommand(text)
+        val isGoalPrompt = current.goalPromptMode && attachments.isEmpty()
+        val command = if (isGoalPrompt || attachments.isNotEmpty()) null else parseComposerCommand(text)
         val commandCanRunDuringTurn = when (command) {
             ComposerCommand.GoalPrompt,
             is ComposerCommand.GoalSet,
@@ -1027,12 +1289,13 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
             else -> false
         }
         if (snapshot.selectedActiveTurnId != null) {
-            if (!isGoalPrompt && !text.startsWith("/")) {
+            if (!isGoalPrompt && command == null) {
                 val threadId = snapshot.selectedThreadId ?: return
                 enqueueComposerMessage(
                     repo = repo,
                     threadId = threadId,
                     text = text,
+                    attachments = attachments,
                     submittedDraft = submittedDraft,
                     originDraftKey = originDraftKey,
                 )
@@ -1074,6 +1337,7 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
                         model = snapshot.selectedModelId,
                         effort = snapshot.selectedReasoningEffort,
                         mode = collaborationMode,
+                        attachments = attachments,
                     )
                     ComposerCommand.GoalPrompt -> {
                         _state.update { it.copy(goalPromptMode = true) }
@@ -1256,13 +1520,14 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
         repo: AppServerRepository,
         threadId: String,
         text: String,
+        attachments: List<PendingAttachment>,
         submittedDraft: String,
         originDraftKey: String,
     ) {
         _state.update { it.copy(sending = true, error = null) }
         viewModelScope.launch {
             try {
-                repo.enqueueThreadMessage(threadId, text)
+                repo.enqueueThreadMessage(threadId, text, attachments)
                 _state.update {
                     it.afterComposerSend(originDraftKey, submittedDraft)
                 }
@@ -1540,6 +1805,7 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
     override fun onCleared() {
         closeTerminal()
         closeScreenShare()
+        fileBrowseJob?.cancel()
         reconnectJob?.cancel()
         repositoryCollector?.cancel()
         repository?.close()
@@ -1734,6 +2000,7 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
     private fun returnToLogin(message: String, url: String) {
         deploymentSession = null
         closeScreenShare()
+        closeFiles()
         repositoryCollector?.cancel()
         repositoryCollector = null
         repository?.close()

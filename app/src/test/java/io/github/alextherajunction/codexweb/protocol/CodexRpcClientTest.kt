@@ -64,6 +64,7 @@ class CodexRpcClientTest {
             val response = client.request("ping")
 
             assertEquals("pong", response.jsonObject["value"]?.jsonPrimitive?.content)
+            assertEquals("/codex-home", client.codexHome)
             assertEquals(1, server.requestCount)
         } finally {
             client.close()
@@ -102,7 +103,9 @@ class CodexRpcClientTest {
                 val message = json.parseToJsonElement(text).jsonObject
                 val id = message["id"]?.jsonPrimitive?.content
                 when (message["method"]?.jsonPrimitive?.content) {
-                    "initialize" -> webSocket.send("""{"id":$id,"result":{}}""")
+                    "initialize" -> webSocket.send(
+                        """{"id":$id,"result":{"platformFamily":"unix","codexHome":"/codex-home"}}""",
+                    )
                     "initialized" -> {
                         if (closeAfterInitialize) {
                             webSocket.close(1012, "restarting")

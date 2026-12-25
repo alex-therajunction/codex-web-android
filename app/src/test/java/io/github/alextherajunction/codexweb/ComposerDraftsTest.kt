@@ -1,6 +1,7 @@
 package io.github.alextherajunction.codexweb
 
 import io.github.alextherajunction.codexweb.protocol.AppServerSnapshot
+import io.github.alextherajunction.codexweb.protocol.PendingAttachment
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -65,5 +66,27 @@ class ComposerDraftsTest {
         assertEquals("", afterSend.composerText)
         assertEquals("thread-new", afterSend.composerDraftKey)
         assertTrue(afterSend.composerDrafts.isEmpty())
+    }
+
+    @Test
+    fun `attachments follow draft keys and clear after a successful send`() {
+        val attachment = PendingAttachment(
+            id = "attachment-1",
+            name = "notes.md",
+            mimeType = "text/markdown",
+            size = 4,
+            dataBase64 = "AAAA",
+        )
+        val first = state("thread-a").addComposerAttachment(attachment = attachment)
+        val second = first.copy(snapshot = first.snapshot.copy(selectedThreadId = "thread-b"))
+            .withThreadComposerDraft("thread-b")
+
+        assertTrue(second.composerAttachments.isEmpty())
+        val restoredFirst = second.copy(snapshot = second.snapshot.copy(selectedThreadId = "thread-a"))
+            .withThreadComposerDraft("thread-a")
+        assertEquals(listOf(attachment), restoredFirst.composerAttachments)
+
+        val afterSend = restoredFirst.afterComposerSend("thread-a", "")
+        assertTrue(afterSend.composerAttachmentsByKey.isEmpty())
     }
 }
