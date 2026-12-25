@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
@@ -96,6 +97,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.alextherajunction.codexweb.AppUiState
 import io.github.alextherajunction.codexweb.FileBrowserUiState
+import io.github.alextherajunction.codexweb.RoutinesUiState
 import io.github.alextherajunction.codexweb.slashCommandSuggestions
 import io.github.alextherajunction.codexweb.protocol.AppServerSnapshot
 import io.github.alextherajunction.codexweb.protocol.ApprovalDecision
@@ -106,6 +108,8 @@ import io.github.alextherajunction.codexweb.protocol.PendingRequest
 import io.github.alextherajunction.codexweb.protocol.PermissionProfile
 import io.github.alextherajunction.codexweb.protocol.ProjectGroup
 import io.github.alextherajunction.codexweb.protocol.QueuedSubmission
+import io.github.alextherajunction.codexweb.protocol.RoutineDefinition
+import io.github.alextherajunction.codexweb.protocol.RoutineDraft
 import io.github.alextherajunction.codexweb.protocol.ThreadInfo
 import io.github.alextherajunction.codexweb.protocol.TurnInfo
 import io.github.alextherajunction.codexweb.protocol.groupThreadsByProjects
@@ -123,6 +127,7 @@ import io.github.alextherajunction.codexweb.ui.components.PendingRequestCard
 import io.github.alextherajunction.codexweb.ui.components.PlanSummaryCard
 import io.github.alextherajunction.codexweb.ui.components.TurnDiffCard
 import io.github.alextherajunction.codexweb.ui.components.ProjectPickerDialog
+import io.github.alextherajunction.codexweb.ui.components.RoutinesDialog
 import io.github.alextherajunction.codexweb.ui.components.TurnErrorCard
 import io.github.alextherajunction.codexweb.ui.components.UserInputDialog
 import io.github.alextherajunction.codexweb.ui.components.WorkingDirectoryDialog
@@ -156,6 +161,7 @@ fun MainScreen(
     addingAttachments: Boolean,
     fileBrowser: FileBrowserUiState?,
     downloadingFile: Boolean,
+    routines: RoutinesUiState?,
     onPickAttachments: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onOpenFiles: () -> Unit,
@@ -163,6 +169,14 @@ fun MainScreen(
     onRefreshFiles: () -> Unit,
     onCloseFiles: () -> Unit,
     onDownloadFile: (FileDownloadTarget) -> Unit,
+    onOpenRoutines: () -> Unit,
+    onRefreshRoutines: () -> Unit,
+    onCloseRoutines: () -> Unit,
+    onSaveRoutine: suspend (RoutineDefinition?, RoutineDraft) -> Result<Unit>,
+    onToggleRoutine: suspend (RoutineDefinition) -> Result<Unit>,
+    onRunRoutineNow: suspend (RoutineDefinition) -> Result<Unit>,
+    onDeleteRoutine: suspend (RoutineDefinition) -> Result<Unit>,
+    onOpenRoutineThread: (String) -> Unit,
     onSend: () -> Unit,
     onCancelQueuedMessage: (String) -> Unit,
     onOpenTerminal: () -> Unit,
@@ -415,6 +429,14 @@ fun MainScreen(
                                     },
                                 )
                                 DropdownMenuItem(
+                                    text = { Text("Routines") },
+                                    leadingIcon = { Icon(Icons.Rounded.Schedule, null) },
+                                    onClick = {
+                                        showOverflow = false
+                                        onOpenRoutines()
+                                    },
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Server working directory") },
                                     leadingIcon = { Icon(Icons.Rounded.Folder, null) },
                                     onClick = {
@@ -608,6 +630,26 @@ fun MainScreen(
             onRefresh = onRefreshFiles,
             onDownload = onDownloadFile,
             onDismiss = onCloseFiles,
+        )
+    }
+    routines?.let { routinesState ->
+        val initialProjectPath = listOf(
+            snapshot.selectedThread?.cwd.orEmpty(),
+            state.cwdInput,
+            snapshot.workspaceCwd,
+            snapshot.homeDirectory,
+        ).firstOrNull { it.isNotBlank() }.orEmpty()
+        RoutinesDialog(
+            state = routinesState,
+            models = snapshot.models,
+            initialProjectPath = initialProjectPath,
+            onRefresh = onRefreshRoutines,
+            onClose = onCloseRoutines,
+            onSave = onSaveRoutine,
+            onToggle = onToggleRoutine,
+            onRunNow = onRunRoutineNow,
+            onDelete = onDeleteRoutine,
+            onOpenThread = onOpenRoutineThread,
         )
     }
 }

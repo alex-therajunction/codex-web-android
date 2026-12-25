@@ -330,6 +330,52 @@ class AppServerRepository(
         }
     }
 
+    suspend fun listRoutines(): RoutineList =
+        parseRoutineList(rpc.request(ROUTINE_LIST_METHOD))
+
+    suspend fun createRoutine(draft: RoutineDraft): RoutineDefinition {
+        val response = rpc.request(ROUTINE_CREATE_METHOD, buildCreateRoutineParams(draft))
+        return parseRequiredRoutine(response, "create")
+    }
+
+    suspend fun updateRoutine(
+        routine: RoutineDefinition,
+        draft: RoutineDraft,
+    ): RoutineDefinition {
+        val response = rpc.request(ROUTINE_UPDATE_METHOD, buildUpdateRoutineParams(routine, draft))
+        return parseRequiredRoutine(response, "update")
+    }
+
+    suspend fun setRoutineEnabled(
+        routine: RoutineDefinition,
+        enabled: Boolean,
+    ): RoutineDefinition {
+        val response = rpc.request(
+            ROUTINE_UPDATE_METHOD,
+            buildSetRoutineEnabledParams(routine, enabled),
+        )
+        return parseRequiredRoutine(response, "update")
+    }
+
+    suspend fun deleteRoutine(routine: RoutineDefinition) {
+        rpc.request(ROUTINE_DELETE_METHOD, buildDeleteRoutineParams(routine))
+    }
+
+    suspend fun runRoutineNow(routine: RoutineDefinition): RoutineRun {
+        val response = rpc.request(ROUTINE_RUN_NOW_METHOD, buildRunRoutineNowParams(routine))
+        val json = response.asObjectOrNull()
+            ?: throw RpcException("Routine run response was not an object")
+        return parseRoutineRun(json).takeIf { it.id.isNotBlank() && it.routineId.isNotBlank() }
+            ?: throw RpcException("Routine run response was incomplete")
+    }
+
+    private fun parseRequiredRoutine(response: JsonElement, operation: String): RoutineDefinition {
+        val json = response.asObjectOrNull()
+            ?: throw RpcException("Routine $operation response was not an object")
+        return parseRoutineDefinition(json)?.takeIf { it.id.isNotBlank() }
+            ?: throw RpcException("Routine $operation response was incomplete")
+    }
+
     suspend fun refreshThreads() {
         val response = rpc.request("thread/list", threadListParams())
         val threads = parseThreads(response)

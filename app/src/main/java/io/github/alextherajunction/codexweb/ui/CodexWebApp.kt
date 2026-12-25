@@ -121,6 +121,7 @@ fun CodexWebApp(viewModel: CodexWebViewModel) {
                 addingAttachments = state.addingAttachments,
                 fileBrowser = state.fileBrowser,
                 downloadingFile = state.downloadingFile,
+                routines = state.routines,
                 onPickAttachments = { attachmentPicker.launch(arrayOf("*/*")) },
                 onRemoveAttachment = viewModel::removeComposerAttachment,
                 onOpenFiles = viewModel::openFiles,
@@ -141,6 +142,14 @@ fun CodexWebApp(viewModel: CodexWebViewModel) {
                     }
                     saveDocument.launch(intent)
                 },
+                onOpenRoutines = viewModel::openRoutines,
+                onRefreshRoutines = viewModel::refreshRoutines,
+                onCloseRoutines = viewModel::closeRoutines,
+                onSaveRoutine = viewModel::saveRoutine,
+                onToggleRoutine = viewModel::toggleRoutine,
+                onRunRoutineNow = viewModel::runRoutineNow,
+                onDeleteRoutine = viewModel::deleteRoutine,
+                onOpenRoutineThread = viewModel::openRoutineThread,
                 onSend = viewModel::sendMessage,
                 onCancelQueuedMessage = viewModel::cancelQueuedMessage,
                 onOpenTerminal = viewModel::openTerminal,

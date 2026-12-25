@@ -32,6 +32,9 @@ import io.github.alextherajunction.codexweb.protocol.PendingRequest
 import io.github.alextherajunction.codexweb.protocol.PendingAttachment
 import io.github.alextherajunction.codexweb.protocol.PermissionProfile
 import io.github.alextherajunction.codexweb.protocol.RateLimitSummary
+import io.github.alextherajunction.codexweb.protocol.RoutineDefinition
+import io.github.alextherajunction.codexweb.protocol.RoutineDraft
+import io.github.alextherajunction.codexweb.protocol.RoutineRun
 import io.github.alextherajunction.codexweb.protocol.RpcException
 import io.github.alextherajunction.codexweb.protocol.ServerDirectory
 import io.github.alextherajunction.codexweb.protocol.ServerFileEntry
@@ -63,6 +66,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import org.connectbot.terminal.TerminalEmulator
@@ -99,6 +104,7 @@ data class AppUiState(
     val projectBrowserLoading: Boolean = false,
     val projectBrowserError: String? = null,
     val fileBrowser: FileBrowserUiState? = null,
+    val routines: RoutinesUiState? = null,
     val pendingDownload: FileDownloadTarget? = null,
     val downloadingFile: Boolean = false,
     val statusMessage: String? = null,
@@ -127,6 +133,14 @@ data class FileBrowserUiState(
     val path: String,
     val entries: List<ServerFileEntry> = emptyList(),
     val loading: Boolean = false,
+    val error: String? = null,
+)
+
+data class RoutinesUiState(
+    val routines: List<RoutineDefinition> = emptyList(),
+    val runs: List<RoutineRun> = emptyList(),
+    val loading: Boolean = true,
+    val busy: Boolean = false,
     val error: String? = null,
 )
 
@@ -264,6 +278,8 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
     private var screenShareJob: Job? = null
     private var projectBrowseJob: Job? = null
     private var fileBrowseJob: Job? = null
+    private var routinesPollJob: Job? = null
+    private val routinesMutex = Mutex()
     private var deploymentSession: DeploymentSession? = null
     private var connecting = false
     private var checkingLoginCookie = false
@@ -1126,6 +1142,179 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
         _state.update { it.copy(fileBrowser = null) }
     }
 
+    fun openRoutines() {
+        if (_state.value.phase != AppPhase.READY) {
+            _state.update { it.copy(error = "Connect to Codex Web before opening routines") }
+            return
+        }
+        val repo = repository ?: return
+        closeFiles()
+        routinesPollJob?.cancel()
+        _state.update {
+            it.copy(
+                routines = RoutinesUiState(),
+                error = null,
+            )
+        }
+        routinesPollJob = viewModelScope.launch {
+            var firstLoad = true
+            while (isActive && repository === repo && _state.value.routines != null) {
+                refreshRoutines(repo, firstLoad)
+                firstLoad = false
+                delay(10_000)
+            }
+        }
+    }
+
+    fun refreshRoutines() {
+        val repo = repository ?: return
+        if (_state.value.routines == null) return
+        viewModelScope.launch {
+            refreshRoutines(repo, showLoading = _state.value.routines?.routines.isNullOrEmpty())
+        }
+    }
+
+    fun closeRoutines() {
+        routinesPollJob?.cancel()
+        routinesPollJob = null
+        _state.update { it.copy(routines = null) }
+    }
+
+    suspend fun saveRoutine(
+        existing: RoutineDefinition?,
+        draft: RoutineDraft,
+    ): Result<Unit> = mutateRoutines { repo ->
+        if (existing == null) {
+            repo.createRoutine(draft)
+        } else {
+            repo.updateRoutine(existing, draft)
+        }
+    }
+
+    suspend fun toggleRoutine(routine: RoutineDefinition): Result<Unit> =
+        mutateRoutines { repo -> repo.setRoutineEnabled(routine, !routine.enabled) }
+
+    suspend fun runRoutineNow(routine: RoutineDefinition): Result<Unit> =
+        mutateRoutines { repo -> repo.runRoutineNow(routine) }
+
+    suspend fun deleteRoutine(routine: RoutineDefinition): Result<Unit> =
+        mutateRoutines { repo -> repo.deleteRoutine(routine) }
+
+    fun openRoutineThread(threadId: String) {
+        closeRoutines()
+        selectThread(threadId)
+    }
+
+    private suspend fun refreshRoutines(
+        repo: AppServerRepository,
+        showLoading: Boolean,
+    ) {
+        if (showLoading) {
+            _state.update { state ->
+                state.routines?.let { state.copy(routines = it.copy(loading = true)) } ?: state
+            }
+        }
+        try {
+            routinesMutex.withLock {
+                val response = repo.listRoutines()
+                _state.update { state ->
+                    state.routines?.let { routines ->
+                        state.copy(
+                            routines = routines.copy(
+                                routines = response.routines,
+                                runs = response.runs,
+                                loading = false,
+                                error = null,
+                            ),
+                        )
+                    } ?: state
+                }
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            _state.update { state ->
+                state.routines?.let { routines ->
+                    state.copy(
+                        routines = routines.copy(
+                            loading = false,
+                            error = friendlyMessage(error),
+                        ),
+                    )
+                } ?: state
+            }
+        }
+    }
+
+    private suspend fun mutateRoutines(
+        mutation: suspend (AppServerRepository) -> Unit,
+    ): Result<Unit> {
+        val repo = repository ?: return Result.failure(
+            IllegalStateException("Connect to Codex Web before changing routines"),
+        )
+        if (_state.value.routines == null) {
+            return Result.failure(IllegalStateException("Routines are closed"))
+        }
+        if (_state.value.routines?.busy == true) {
+            return Result.failure(IllegalStateException("Another routine action is already in progress"))
+        }
+        _state.update { state ->
+            state.routines?.let { state.copy(routines = it.copy(busy = true, error = null)) } ?: state
+        }
+        return try {
+            routinesMutex.withLock {
+                mutation(repo)
+                try {
+                    val response = repo.listRoutines()
+                    _state.update { state ->
+                        state.routines?.let { routines ->
+                            state.copy(
+                                routines = routines.copy(
+                                    routines = response.routines,
+                                    runs = response.runs,
+                                    loading = false,
+                                    busy = false,
+                                    error = null,
+                                ),
+                            )
+                        } ?: state
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    _state.update { state ->
+                        state.routines?.let { routines ->
+                            state.copy(
+                                routines = routines.copy(
+                                    busy = false,
+                                    error = "The routine changed, but the refreshed list could not be loaded: ${friendlyMessage(error)}",
+                                ),
+                            )
+                        } ?: state
+                    }
+                }
+            }
+            Result.success(Unit)
+        } catch (error: CancellationException) {
+            _state.update { state ->
+                state.routines?.let { state.copy(routines = it.copy(busy = false)) } ?: state
+            }
+            throw error
+        } catch (error: Exception) {
+            _state.update { state ->
+                state.routines?.let { routines ->
+                    state.copy(
+                        routines = routines.copy(
+                            busy = false,
+                            error = friendlyMessage(error),
+                        ),
+                    )
+                } ?: state
+            }
+            Result.failure(error)
+        }
+    }
+
     private fun loadFileDirectory(repository: AppServerRepository, path: String) {
         _state.update {
             val previous = it.fileBrowser
@@ -1766,6 +1955,7 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
     fun signOut() {
         closeTerminal()
         closeScreenShare()
+        closeRoutines()
         val url = _state.value.urlInput
         val cookie = cookieFor(url)
         val pushInstance = PushDistributors.ensureInstance(getApplication())
@@ -1805,6 +1995,7 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
     override fun onCleared() {
         closeTerminal()
         closeScreenShare()
+        routinesPollJob?.cancel()
         fileBrowseJob?.cancel()
         reconnectJob?.cancel()
         repositoryCollector?.cancel()
@@ -1822,6 +2013,7 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
     ) {
         if (connecting) return
         connecting = true
+        closeRoutines()
         reconnectJob?.cancel()
         reconnectJob = null
         _state.update {
@@ -2001,6 +2193,7 @@ class CodexWebViewModel(application: Application) : AndroidViewModel(application
         deploymentSession = null
         closeScreenShare()
         closeFiles()
+        closeRoutines()
         repositoryCollector?.cancel()
         repositoryCollector = null
         repository?.close()

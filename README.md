@@ -18,6 +18,7 @@ The app does not embed the main Codex Web application UI. It uses a WebView for 
 - Full-screen host desktop sharing from **More → Screen share**, using the deployment's `/workspace/screen` noVNC client with pointer control, on-screen and hardware-keyboard input that overlays the desktop without resizing it, two-way Android clipboard sharing, local pinch-to-zoom and panning, live resolution reporting, exclusive-session detection, explicit takeover, reconnect, and close cleanup.
 - Upload files from the Android document picker through the composer paperclip. Android persists uploads to the server's `$CODEX_HOME/attachments/<UUID>/<name>` with app-server `fs/createDirectory` and `fs/writeFile`, sends the official files-mentioned prompt envelope, and restores attachment chips from thread history.
 - Browse server folders and download arbitrary server files from **More → Files**, backed by `fs/readDirectory` and `fs/readFile`. Downloading from the file browser or a message attachment uses Android's system save picker and preserves the original filename without broad storage permissions.
+- Manage scheduled Codex tasks from **More → Routines**: create, edit, pause, resume, run now, delete, and open each routine's persistent thread. One-time, anchored interval, and weekly schedules are stored and executed by the Codex Web bridge, so routines continue while this app or the browser page is closed.
 - Streaming assistant text from `item/agentMessage/delta`.
 - Failed Turn errors render immediately after that Turn rather than at the end of the conversation.
 - Native command, file-change, reasoning, plan, tool, and unknown-item rendering.
@@ -144,6 +145,7 @@ or run **Actions → Build and publish Android APK → Run workflow**.
 ## Security notes
 
 - The app persists the deployment URL, last selected server-provided model ID, last selected server project path, UnifiedPush distributor/instance/status settings, and the public VAPID key. Project paths and push metadata are not Codex credentials; the push endpoint and encryption keys remain server-side.
+- Routine definitions and run history remain in the Codex Web bridge's protected state. Android reads and mutates them through `bridge/routine/*` and does not schedule work locally.
 - WebView cookies are managed by Android's WebView cookie store, not copied into app preferences or logs.
 - WebView file/content access is disabled and mixed content is rejected.
 - The screen-share WebView loads a local wrapper through an intercepted same-origin URL, so the iframe can use the existing `SameSite=Strict` session cookie without copying it off the deployment origin. Only the deployment origin may post frame messages.
@@ -160,6 +162,8 @@ or run **Actions → Build and publish Android APK → Run workflow**.
 - `app/src/main/java/.../protocol/`: JSON-RPC transport, app-server models/reducer, request responses.
 - `app/src/main/java/.../protocol/FileAttachments.kt`: attachment envelope construction/parsing, Base64 helpers, filename sanitization, and server attachment paths.
 - `app/src/main/java/.../protocol/ThreadQueue.kt`: `thread/queue/*` parsing, pagination, display labels, and per-thread queue state helpers.
+- `app/src/main/java/.../protocol/Routines.kt`: `bridge/routine/*` request construction, response parsing, schedule validation, and revision-bearing mutations.
+- `app/src/main/java/.../ui/components/RoutinesDialog.kt`: native routine editor, schedule controls, run history summary, and routine actions.
 - `app/src/main/java/.../data/LocalDocuments.kt`: Android document-provider reads and destination writes for uploads and downloads.
 - `app/src/main/java/.../ui/components/FilesDialog.kt`: native server file browser and download actions.
 - `app/src/main/java/.../push/`: UnifiedPush registration, bridge subscription requests, payload validation, and notification rendering.
